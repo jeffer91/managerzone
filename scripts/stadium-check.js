@@ -10,3 +10,10 @@ const plan=E.recommend(data,target,{budget:250000});assert(plan.spent<=25000000)
 for(const budget of [0,1,1000,10000,120000,250000,500000,2000000]){const p=E.recommend(data,target,{budget});assert(p.spent<=Math.min(budget*100,data.aidCents));for(const r of p.rows){assert(r.add>=0&&Number.isInteger(r.add));assert(r.final<=Math.max(r.current,r.goal));}}
 const poor={...data,aidCents:100000};assert(E.recommend(poor,target,{budget:250000}).spent<=100000);const own=E.recommend(poor,target,{budget:250000,allowOwn:true,ownLimit:30000});assert(own.ownUsed<=3000000);assert.equal(own.cashRemaining,poor.cashCents-own.ownUsed);
 console.log('✓ Importación, objetivos por división, equilibrio, presupuesto y asistencia del estadio');
+const clipboard=raw.replace(/&#x20;/g,'').replace(/\|/g,'\t').replace(/(\d+) USD\)/g,'$1 USD)').replace(/(asistencia del estadio disponible)[^\n]*/i,'$1\n?\n740 900 USD').replace(/\t\s*\((\d[\d ]*)\s*USD\)/g,'\n($1 USD)');
+const split=raw.replace(/&#x20;/g,'').replace(/\|/g,'\n').replace(/\((\d+)\)/g,'\n(\n$1\n)\n').replace(/\(([\d .]+) USD\)/g,'\n(\n$1 USD\n)\n').replace(/asistencia del estadio disponible[^\n]*/i,'Asistencia del estadio disponible\n?\n740 900 USD');
+for(const input of [clipboard,split,'Formulario de pedido\n'+raw,raw.replace(/&#x20;/g,'').replace(/\|/g,'\t').replace(/\(([\d .]+ USD)\)/g,'$1')]){
+ const p=E.parse(input);assert(p.valid,p.errors.join('; '));assert.deepEqual(p.rows,data.rows);assert.equal(p.aidCents,data.aidCents);assert.equal(p.cashCents,data.cashCents);
+}
+const noPrice=raw.replace('(13.47 USD)','');assert(!E.parse(noPrice).valid,'No confundir 0 USD ni el precio siguiente con coste de Gradas');
+console.log('✓ Portapapeles de navegador, saltos de línea y signo de ayuda');

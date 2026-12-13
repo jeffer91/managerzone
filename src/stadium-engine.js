@@ -25,17 +25,57 @@ function cents(value){
  const m=s.match(/[.,](\d{1,2})$/),n=m?Number(s.slice(0,m.index).replace(/[.,]/g,'')+'.'+m[1]):Number(s.replace(/[.,]/g,''));
  return Number.isSafeInteger(Math.round(n*100))?Math.round(n*100):null;
 }
+// Preserve cell boundaries while tolerating browser clipboard line breaks.
 const amount='([0-9][0-9 .,]*?)\\s*usd';
 function parse(raw){
- const text=clean(raw),rows={},errors=[];
+ const text=clean(raw).replace(/[\u200b-\u200f\u2060\ufeff]/g,'').replace(/[\u2028\u2029]/g,'\n').replace(/\u2212/g,'-');
+ const rows={},errors=[];
+ // When the entire page is pasted, only inspect the construction order.
+ const heading=text.search(/formulario\s+de\s+pedido/);
+ const form=heading>=0?text.slice(heading):text;
+ const balanceStart=form.search(/asistencia\s+del\s+estadio\s+disponible|activos\s+del\s+equipo/);
+ const body=balanceStart>=0?form.slice(0,balanceStart):form;
+ const aliases=TYPES.flatMap(t=>t.aliases.map(a=>({a,t}))).sort((a,b)=>b.a.length-a.a.length);
+ const patterns=aliases.map(({a})=>a.replace(/ /g,'\\s+')).join('|');
+ const rowRe=new RegExp('(?:^|[\\n\\t|])[ \\t|]*(?:[-*]\\s*)?('+patterns+')(?=[\\s|(]|$)','g');
+ const markers=[...body.matchAll(rowRe)];
+ const found={};
+ for(let i=0;i<markers.length;i++){
+   const marker=markers[i],alias=marker[1].replace(/\s+/g,' '),type=aliases.find(x=>x.a===alias)?.t;
+   if(!type)continue;
+   const block=body.slice(marker.index+marker[0].length,markers[i+1]?.index??body.length);
+   // Never borrow prices from the next row. A row must include its own count.
+   const countMatch=block.match(/^[\s|:*]*(?:\(\s*([\d][\d .,\t]*)\s*\)|([\d][\d .,]*)(?=\s|[|()]|$))/);
+   if(!countMatch)continue;
+   const current=Number((countMatch[1]??countMatch[2]).replace(/[\s.,]/g,''));
+   const tail=block.slice(countMatch[0].length);
+   // Prefer the explicit parenthesized unit price. The trailing 0 USD is
+   // the order total, never a unit price. Quantity cells may be blank or 0.
+   const priced=tail.match(new RegExp('\\(\\s*'+amount+'\\s*\\)'));
+   let price=priced?cents(priced[1]):null;
+   if(!priced){
+     const cells=tail.split(/[\t|\n]+/).map(x=>x.trim()).filter(Boolean);
+     const first=cells.find(x=>/\busd\b/.test(x));
+     const m=first?.match(new RegExp('^\\(?\\s*'+amount+'\\s*\\)?$'));
+     if(m)price=cents(m[1]);
+     else{
+       const flat=tail.match(new RegExp('^[\\s|]*'+amount+'(?=\\s|[|)]|$)'));
+       if(flat)price=cents(flat[1]);
+     }
+   }
+   if(!Number.isSafeInteger(current)||current<0||current>1000000||!Number.isSafeInteger(price)||price<=0||price>1e10)continue;
+   (found[type.id]??=[]).push({current,costCents:price});
+ }
  for(const t of TYPES){
-   const re=new RegExp('(?:^|\\n)[ \\t|]*(?:'+t.aliases.join('|')+')\\s*\\(\\s*([\\d .]+)\\s*\\)[ \\t|\\n]*(?:\\d+[ \\t]*)?\\(\\s*'+amount+'\\s*\\)','g');
-   const hits=[...text.matchAll(re)].map(m=>({current:Number(m[1].replace(/[ .]/g,'')),costCents:cents(m[2])})),row=hits[0];
-   if(!row||!Number.isSafeInteger(row.current)||row.current<0||row.current>1000000||!Number.isSafeInteger(row.costCents)||row.costCents<=0||row.costCents>1e10)errors.push('Falta o es inválido: '+t.label);
+   const hits=found[t.id]||[],row=hits[0];
+   if(!row)errors.push('Falta o es inválido: '+t.label);
    else if(hits.some(h=>h.current!==row.current||h.costCents!==row.costCents))errors.push('Datos contradictorios: '+t.label);
    else rows[t.id]=row;
  }
- function balance(label){const m=text.match(new RegExp('(?:^|\\n)[ \\t|]*'+label+'[ \\t|:\\n]*'+amount));return m?cents(m[1]):null;}
+ function balance(label){
+   const re=new RegExp('(?:^|[\\n\\t|])[ \\t|]*'+label.replace(/ /g,'\\s+')+'[\\s|:()?¿]*'+amount);
+   const m=form.match(re);return m?cents(m[1]):null;
+ }
  const aidCents=balance('asistencia del estadio disponible'),cashCents=balance('activos del equipo');
  if(aidCents===null)errors.push('Falta asistencia del estadio disponible.');
  if(cashCents===null)errors.push('Faltan activos del equipo.');
