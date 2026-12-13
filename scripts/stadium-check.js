@@ -65,3 +65,26 @@ assert(partial.valid);const partialPlan=E.recommend(E.combine(data,partial),ec,{
 const initial=E.recommend(data,ec,{budget:500000,minimumAll:true,observation});assert.equal(initial.rows.find(r=>r.id==='clinic').add,1);assert.equal(initial.rows.find(r=>r.id==='hotel').add,1);
 assert(!E.parseStadium(worksRaw.replace('2026-12-15','2026-99-15')).valid);
 console.log('✓ Obras pendientes, fondos actualizados, no duplicación y cobertura inicial');
+// Regression: the report pasted into Configuración is routed to Mi estadio.
+assert.equal(E.inputKind(worksRaw),'stadium');assert.equal(E.inputKind(raw),'costs');
+assert(!E.parse(worksRaw).valid,'No usar ingresos como costes unitarios');
+function crossImport(){
+ const storage=new Map(),nodes=new Map(),views={};let html='';
+ const make=()=>({value:'',textContent:'',className:'',events:{},addEventListener(n,f){this.events[n]=f;}});
+ const host={get innerHTML(){return html;},set innerHTML(h){html=h;nodes.clear();for(const x of h.matchAll(/id="([^"]+)"/g))nodes.set(x[1],make());}};
+ const window={MZStadiumEngine:E},ctx={window,document:{getElementById:id=>id==='view-stadium'?host:nodes.get(id)||null},localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},registerView:(n,m,r)=>views[n]=r,registerResetHandler:()=>{}};
+ storage.set('mz_tactical_lab_stadium_v1',JSON.stringify({schema2:true,snapshot:data,settings:{country:'Ecuador',division:7}}));
+ vm.runInNewContext(source,ctx);
+ const click=id=>nodes.get(id).events.click();
+ views.stadium();click('st-import-go');nodes.get('st-input').value=worksRaw;click('st-analyze');
+ assert(html.includes('Página 1 de 4'));assert(html.includes('Construcción en progreso · 10'));
+ assert.equal(window.MZStadium.observation().aidCents,40682000);assert.equal(window.MZStadium.snapshot().rows.stands.costCents,1347);assert.equal(window.MZStadium.plan().aidRemaining,40682000);assert.equal(window.MZStadium.plan().spent,0);
+ click('st-import-go');click('st-example');assert.equal(window.MZStadium.plan().aidRemaining,40682000);
+ views.stadium();nodes.get('st-observation').value=raw;click('st-observe');assert(html.includes('Página 2 de 4'));
+}
+crossImport();
+console.log('✓ Detección automática de ambos formatos desde cualquier página');
+
+const fullReport=worksRaw.replace('Instalaciones','[image](https://www.managerzone.com/nocache-961/img/soccer/stadium/basic/1_1.png)\n**Instalaciones**\n| **Tipo** | **Cantidad** |\n| --- | --- |').replace('Detalles de ingresos del estadio','## Detalles de ingresos del estadio\n[image](https://www.managerzone.com/nocache-961/img/stadium_league_revenue.png)Abajo puedes ver los detalles de tu [último partido local de Liga](https://www.managerzone.com/?p=match\\&sub=result\\&mid=1635655332).\n| **Tipo** | **Unidades** | **Capacidad** | **Visitantes** | **Uso** | **Ingreso** | **Mantenimiento semanal** |\n| --- | --- | --- | --- | --- | --- | --- |').replace('Construcción en progreso','## Construcción en progreso\n[image](https://www.managerzone.com/nocache-961/img/construction_in_progress.png)Puedes seguir tu construcción.').replace(/\n(\| (?:Tienda del club|Asientos|Puesto de perritos calientes|Gradas|Clínica|Restaurante|Comida rápida|Bar|Hotel|Plazas VIP) \| \d+ \| 20\d\d-\d\d-\d\d)/g,'\n| | | | |\n$1').replace('406 820 USD','406\u00a0820\u00a0USD')+'\n| Asistencia del estadio luego de la transacción | 406 820 USD |\n| Dinero del equipo después de la transacción | 1 099 962 USD |';
+const full=E.parseStadium(fullReport);assert(full.valid,full.errors.join('; '));assert.equal(full.projects.length,10);assert.equal(full.aidCents,40682000);
+assert(E.parseStadium(fullReport.replace(/\|/g,'\t')).valid);

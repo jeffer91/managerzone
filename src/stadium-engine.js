@@ -27,7 +27,14 @@ function cents(value){
 }
 // Preserve cell boundaries while tolerating browser clipboard line breaks.
 const amount='([0-9][0-9 .,]*?)\\s*usd';
+function inputKind(raw){
+ const text=clean(raw).replace(/[\u200b-\u200f\u2060\ufeff]/g,'');
+ if(/(?:^|\n)\s*(?:#+\s*)?formulario\s+de\s+pedido\b/.test(text))return 'costs';
+ if(/detalles\s+de\s+ingresos\s+del\s+estadio|construccion\s+en\s+progreso/.test(text))return 'stadium';
+ return 'costs';
+}
 function parse(raw){
+ if(inputKind(raw)==='stadium')return {valid:false,errors:['Es un reporte de Mi estadio, no un formulario de costes unitarios.']};
  const text=clean(raw).replace(/[\u200b-\u200f\u2060\ufeff]/g,'').replace(/[\u2028\u2029]/g,'\n').replace(/\u2212/g,'-');
  const rows={},errors=[];
  // When the entire page is pasted, only inspect the construction order.
@@ -226,5 +233,5 @@ function recommend(snapshot,target,options={}){
  const usedAid=Math.min(spent,snapshot.aidCents),ownUsed=spent-usedAid,demand=capacity(target);
  return {rows:rows.map(r=>({...r,cost:r.add*r.costCents,final:r.committed+r.add})),budget,spent,usedAid,ownUsed,aidRemaining:snapshot.aidCents-usedAid,cashRemaining:snapshot.cashCents-ownUsed,unspent:budget-spent,totalNeed,stage:lo,currentCapacity:capacity(current),committedCapacity:capacity(already),futureCapacity:capacity(future),targetCapacity:demand,before:estimate(already,demand,matches),after:estimate(future,demand,matches),matches,demandBased:!!obs,complete:rows.every(r=>r.add===r.deficit)};
 }
-return {TYPES,REFERENCES,COUNTRIES,divisions,parse,parseStadium,committed,combine,targets,recommend,estimate,capacity};
+return {TYPES,REFERENCES,COUNTRIES,divisions,parse,parseStadium,inputKind,committed,combine,targets,recommend,estimate,capacity};
 });
