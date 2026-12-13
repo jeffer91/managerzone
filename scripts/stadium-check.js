@@ -42,3 +42,16 @@ function viewHarness(source,engine,assert){
 }
 assert(viewHarness(source,E,assert));
 console.log('✓ Paginación, orden de construcción, ocultación de ceros y formulario');
+const stadiumRaw="Instalaciones\n| Restaurante | 0 |\n| Puesto de perritos calientes | 3 |\n| Comida rápida | 1 |\n| Bar | 1 |\n| Tienda del club | 1 |\n| Clínica | 0 |\n| Hotel | 0 |\nCapacidad\n| Total | 5000 |\n| Gradas | 4000 |\n| Asientos | 1000 |\n| Plazas VIP | 0 |\nDetalles de ingresos del estadio\n| Gradas | 4000 | 4000 | 4000 | 100.00 % | 32 480 USD | 4 000 USD |\n| Asientos | 1000 | 1000 | 1000 | 100.00 % | 11 600 USD | 7 000 USD |\n| Plazas VIP | 0 | 0 | 0 | - | 0 USD | 0 USD |\n| Restaurante | 0 | 0 | 0 | - | 0 USD | 0 USD |\n| Puesto de perritos calientes | 3 | 450 | 450 | 100.00 % | 1 305 USD | 204 USD |\n| Comida rápida | 1 | 200 | 200 | 100.00 % | 928 USD | 135 USD |\n| Bar | 1 | 300 | 300 | 100.00 % | 1 218 USD | 135 USD |\n| Tienda del club | 1 | 200 | 200 | 100.00 % | 928 USD | 169 USD |\n| Hotel | 0 | 0 | 0 | - | 0 USD | 0 USD |";
+const observation=E.parseStadium(stadiumRaw);
+assert(observation.valid,observation.errors.join('; '));
+assert.equal(observation.rows.stands.usage,100);assert.equal(observation.rows.hotdog.usage,100);assert.equal(observation.rows.vip.usage,null);
+assert(E.parseStadium(stadiumRaw.replace(/\|/g,'\t')).valid);
+assert(E.parseStadium(stadiumRaw.replace(/\|/g,'\n')).valid);
+assert(!E.parseStadium(stadiumRaw.replace('| Clínica | 0 |','')).valid);
+assert(E.COUNTRIES.includes('Ecuador'));assert(E.divisions('Ecuador').includes(7));
+const ec=E.targets('Ecuador',7,7500),demandPlan=E.recommend(data,ec,{budget:250000,observation});
+assert.equal(E.capacity(ec),7500);assert(demandPlan.rows.find(r=>r.id==='stands').add>0);assert(demandPlan.rows.find(r=>r.id==='hotdog').add>0);assert.equal(demandPlan.rows.find(r=>r.id==='clinic').add,0);assert.equal(demandPlan.rows.find(r=>r.id==='hotel').add,0);
+const quiet=E.parseStadium(stadiumRaw.replace('450 | 450 | 100.00 %','450 | 225 | 50.00 %'));
+assert(quiet.valid);assert.equal(E.recommend(data,ec,{observation:quiet}).rows.find(r=>r.id==='hotdog').add,0);
+console.log('✓ Ecuador, ocupación real, saturación y ampliación gradual');
