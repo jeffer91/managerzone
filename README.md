@@ -52,3 +52,7 @@ El chequeo valida sintaxis JavaScript, archivos requeridos, orden de carga de sc
 ## Lógica de valoración
 
 Los pesos base están en `ratePlayer()` de `src/app.js`. Además existe una protección del atributo principal para evitar que muchas habilidades secundarias compensen artificialmente una carencia crítica. Por eso la interfaz identifica el atributo como **principal** en vez de presentar el peso base como si fuera el peso efectivo final.
+
+## Estadio
+
+Pega el formulario de pedido de ManagerZone completo. Selecciona país/división o capacidad manual y presupuesto máximo. El motor avanza proporcionalmente sobre las diferencias pendientes, sin demoler ni gastar dinero propio salvo autorización en el simulador. Las capacidades de España y Argentina proceden de una guía comunitaria histórica. La rentabilidad es un escenario estimado; el módulo no ejecuta obras ni altera el saldo de Finanzas. El último formulario, historial y configuración se guardan localmente.
