@@ -237,9 +237,12 @@ function compareInWorker(roster,onProgress){
   return new Promise((resolve,reject)=>{
     let worker;
     try{worker=new Worker('./analysis-worker.js');}catch(error){reject(error);return;}
-    const finish=(callback,value)=>{worker.terminate();callback(value);};
+    let timer,settled=false;
+    const finish=(callback,value)=>{if(settled)return;settled=true;clearTimeout(timer);worker.terminate();callback(value);};
+    const armTimeout=()=>{clearTimeout(timer);timer=setTimeout(()=>finish(reject,new Error('El motor no respondió; se intentará el cálculo local.')),30000);};
+    armTimeout();
     worker.onmessage=({data})=>{
-      if(data.type==='progress')onProgress(data.done,data.total,data.name);
+      if(data.type==='progress'){armTimeout();onProgress(data.done,data.total,data.name);}
       else if(data.type==='result')finish(resolve,data.results);
       else if(data.type==='error')finish(reject,new Error(data.message));
     };
@@ -251,21 +254,21 @@ function compareInWorker(roster,onProgress){
 
 async function analyzeRoster(parsed,{restoring=false}={}){
   if(analysisRunning)return;
-  analysisRunning=true;
   const previous={players,formationResults,selectedFormation,lineupStates,currentLineup};
   const oldView=$('.view.active')?.id?.replace('view-','')||'dashboard';
   const button=$('#analyze-btn'),msg=$('#import-message'),label=button.textContent;
-  const controls=[...$('.nav-item'),button,$('#roster-input'),$('#clear-input-btn'),$('#load-demo-btn'),$('#reset-btn'),$('#hero-action')].filter(Boolean);
+  const controls=[...$$('.nav-item'),button,$('#roster-input'),$('#clear-input-btn'),$('#load-demo-btn'),$('#reset-btn'),$('#hero-action')].filter(Boolean);
   const disabled=controls.map(control=>control.disabled);
-  controls.forEach(control=>control.disabled=true);
-  button.textContent='Analizando…';
   const status=document.createElement('div');status.className='panel';status.setAttribute('role','status');
   status.style.cssText='margin-bottom:12px;padding:12px 16px;display:grid;gap:8px';
   const progressText=document.createElement('strong'),progress=document.createElement('progress');
   progress.max=Object.keys(FORMATIONS).length;progress.value=0;progress.style.cssText='width:100%;accent-color:var(--green)';
   status.append(progressText,progress);
   const update=(done,total,name)=>{progress.max=total;progress.value=done;progressText.textContent=parsed.length+' jugadores · '+done+'/'+total+' formaciones'+(name?' · '+name:'');};
+  analysisRunning=true;
   try{
+    controls.forEach(control=>control.disabled=true);
+    button.textContent='Analizando…';
     players=parsed.map(normalizePlayer);formationResults=[];resetLineupStates();
     $('#player-count').textContent=players.length;renderSquad();
     if(!restoring)switchView('squad');
@@ -295,13 +298,13 @@ async function analyzeRoster(parsed,{restoring=false}={}){
     if(restoring){switchView('import');}
     try{renderAll({recalculate:false});}catch(renderError){console.error(renderError);}
   }finally{
-    status.remove();controls.forEach((control,i)=>control.disabled=disabled[i]);button.textContent=label;analysisRunning=false;
+    analysisRunning=false;status.remove();controls.forEach((control,i)=>control.disabled=disabled[i]);button.textContent=label;
   }
 }
 
 function installEvents(){
   $$('.nav-item').forEach(b=>b.addEventListener('click',()=>switchView(b.dataset.view)));$$('[data-go]').forEach(b=>b.addEventListener('click',()=>switchView(b.dataset.go)));
-  $('#analyze-btn').addEventListener('click',()=>{if(analysisRunning)return;const msg=$('#import-message');try{const parsed=parseRoster($('#roster-input').value);if(!parsed.length){msg.textContent='No pude detectar filas de jugadores. Revisa que hayas pegado la tabla completa.';msg.className='import-message error';return;}analyzeRoster(parsed);}catch(error){msg.textContent='No se pudo leer la plantilla: '+error.message;msg.className='import-message error';}});
+  $('#analyze-btn').addEventListener('click',async()=>{if(analysisRunning)return;const msg=$('#import-message');try{const parsed=parseRoster($('#roster-input').value);if(!parsed.length){msg.textContent='No pude detectar filas de jugadores. Revisa que hayas pegado la tabla completa.';msg.className='import-message error';return;}await analyzeRoster(parsed);}catch(error){msg.textContent='No se pudo leer la plantilla: '+error.message;msg.className='import-message error';}});
   $('#clear-input-btn').addEventListener('click',()=>{$('#roster-input').value='';$('#import-message').textContent='';});$('#load-demo-btn').addEventListener('click',()=>{$('#roster-input').value=DEMO_DATA;});
   $('#player-search').addEventListener('input',renderSquad);$('#role-filter').addEventListener('change',renderSquad);$('#reset-lineup-btn').addEventListener('click',()=>setFormation(selectedFormation,true));
   $('#modal-close').addEventListener('click',()=>$('#player-modal').classList.add('hidden'));$('#player-modal').addEventListener('click',e=>{if(e.target.id==='player-modal')$('#player-modal').classList.add('hidden');});
@@ -332,4 +335,4 @@ const DEMO_DATA=`| N° | Nombre | Valor | Sueldo | Edad | Temp | Ve | Res | In |
 
 installEvents();renderAll();
 // Restore only after all parser, formation and UI layers have installed.
-document.addEventListener('DOMContentLoaded',()=>{const restored=loadPlayers();if(restored.length)analyzeRoster(restored,{restoring:true});},{once:true});
+document.addEventListener('DOMContentLoaded',()=>{const restored=loadPlayers();if(restored.length)analyzeRoster(restored,{restoring:true}).catch(error=>{console.error(error);switchView('import');$('#import-message').textContent='No se pudo recuperar la plantilla: '+error.message;$('#import-message').className='import-message error';});},{once:true});
