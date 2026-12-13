@@ -17,3 +17,28 @@ for(const input of [clipboard,split,'Formulario de pedido\n'+raw,raw.replace(/&#
 }
 const noPrice=raw.replace('(13.47 USD)','');assert(!E.parse(noPrice).valid,'No confundir 0 USD ni el precio siguiente con coste de Gradas');
 console.log('✓ Portapapeles de navegador, saltos de línea y signo de ayuda');
+
+// View regression: use a minimal DOM with only elements present in the active page.
+const vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
+const source=fs.readFileSync(path.join(__dirname,'../src/stadium-view.js'),'utf8');
+function viewHarness(source,engine,assert){
+ const storage=new Map(),root={html:'',nodes:new Map()},views={};
+ const make=()=>({value:'',textContent:'',className:'',events:{},addEventListener(name,fn){this.events[name]=fn;}});
+ const host={get innerHTML(){return root.html;},set innerHTML(html){root.html=html;root.nodes.clear();for(const m of html.matchAll(/id="([^"]+)"/g))root.nodes.set(m[1],make());const input=html.match(/<textarea[^>]*id="st-input"[^>]*>([\s\S]*?)<\/textarea>/);if(input)root.nodes.get('st-input').value=input[1];}};
+ const window={MZStadiumEngine:engine},ctx={window,document:{getElementById:id=>id==='view-stadium'?host:root.nodes.get(id)||null},localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},registerView:(name,meta,render)=>views[name]=render,registerResetHandler:()=>{},navigator:{clipboard:{writeText:async()=>{}}}};
+ vm.runInNewContext(source,ctx);
+ const click=id=>root.nodes.get(id).events.click(),change=(id,value)=>root.nodes.get(id).events.change({target:{value}});
+ views.stadium();assert(root.html.includes('Página 1 de 4'));assert(!root.nodes.has('st-input'));
+ click('st-import-go');assert(root.html.includes('Página 4 de 4'));
+ change('st-country','Argentina');change('st-division','6');click('st-example');
+ assert(root.html.includes('Debes construir'));assert(root.html.includes('Página 1 de 4'));assert(!root.html.includes('data-build-id="hotel"'));assert(!root.html.includes('data-build-id="clinic"'));
+ assert.equal([...root.html.matchAll(/data-build-id="([^"]+)"/g)].length,window.MZStadium.plan().rows.filter(r=>r.add>0).length);
+ click('st-next');assert(root.html.includes('Página 2 de 4'));assert(root.html.includes('Hotel'));assert(!root.html.includes('data-build-id'));
+ click('st-next');assert(root.html.includes('Página 3 de 4'));assert(root.html.includes('Impacto económico'));
+ click('st-next');assert(root.html.includes('Página 4 de 4'));
+ root.nodes.get('st-input').value='Texto incompleto';root.nodes.get('st-input').events.input();click('st-analyze');assert(root.html.includes('Página 4 de 4'));assert(root.nodes.get('st-message').textContent.includes('No se actualizó'));
+ assert(window.MZStadium.plan().spent>0);views.stadium();assert(root.html.includes('Página 1 de 4'));
+ return true;
+}
+assert(viewHarness(source,E,assert));
+console.log('✓ Paginación, orden de construcción, ocultación de ceros y formulario');
