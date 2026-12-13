@@ -64,12 +64,13 @@ function slotRating(player,slot,slots=[]){
 function slotRequirements(player,slot,slots=[]){
  const p=slotProfile(slot,slots);return(p.requirements||[]).map(([key,floor])=>{const current=attr(player,key);return{key,label:base.ATTR_LABELS?.[key]||key,current,minimum:Math.min(10,Math.max(Number(floor)||0,Math.ceil(current+1)))}});
 }
-function slotUtility(player,slot,slots=[]){
- const total=slots?.length||11,r=slotRating(player,slot,slots);let u=r;
+function utilityFromRating(r,slot,total){
+ let u=r;
  if(r<base.CONFIG.WEAK_PLAYER_THRESHOLD)u-=base.CONFIG.WEAK_PLAYER_PENALTY*total;
  if(slot.role==='POR'&&r<base.CONFIG.GK_THRESHOLD)u-=(base.CONFIG.GK_THRESHOLD-r)*base.CONFIG.GK_PENALTY_PER_POINT*total;
  return u;
 }
+function slotUtility(player,slot,slots=[]){return utilityFromRating(slotRating(player,slot,slots),slot,slots?.length||11);}
 
 function itemize(slots,lineup){return slots.map((slot,i)=>({slot,player:lineup[i],index:i,score:lineup[i]?slotRating(lineup[i],slot,slots):0,info:sideInfo(slot),code:slotCode(slot,slots)}));}
 function organizerLogic(mids){
@@ -171,7 +172,8 @@ function seedAssignment(slots,roster,partial=false){
  const S=slots.length,target=partial?Math.min(roster.length,S):S;if(!partial&&roster.length<S)return{lineup:new Array(S).fill(null),assigned:roster.length,utility:-Infinity,rawTotal:0,average:0,score:null};
  if(!target)return{lineup:new Array(S).fill(null),assigned:0,utility:0,rawTotal:0,average:0,score:null};
  const max=1<<S;let u=new Array(max).fill(-Infinity),raw=new Array(max).fill(-Infinity),paths=new Array(max).fill(null);u[0]=0;raw[0]=0;paths[0]=[];
- roster.forEach((player,pi)=>{const nu=u.slice(),nr=raw.slice(),np=paths.map(p=>p?p.slice():null);for(let mask=0;mask<max;mask++){if(u[mask]===-Infinity)continue;for(let si=0;si<S;si++){if(mask&(1<<si))continue;const nm=mask|(1<<si),util=u[mask]+slotUtility(player,slots[si],slots),rt=raw[mask]+slotRating(player,slots[si],slots);if(util>nu[nm]+base.CONFIG.TIE_EPSILON||(Math.abs(util-nu[nm])<=base.CONFIG.TIE_EPSILON&&rt>nr[nm]+base.CONFIG.TIE_EPSILON)){nu[nm]=util;nr[nm]=rt;np[nm]=[...paths[mask],{slotIndex:si,playerIndex:pi}]}}}u=nu;raw=nr;paths=np;});
+ // Ratings do not depend on the DP mask; compute each player/slot pair once.
+ roster.forEach((player,pi)=>{const ratings=slots.map(slot=>slotRating(player,slot,slots)),utilities=ratings.map((rating,i)=>utilityFromRating(rating,slots[i],S));const nu=u.slice(),nr=raw.slice(),np=paths.slice();for(let mask=0;mask<max;mask++){if(u[mask]===-Infinity)continue;for(let si=0;si<S;si++){if(mask&(1<<si))continue;const nm=mask|(1<<si),util=u[mask]+utilities[si],rt=raw[mask]+ratings[si];if(util>nu[nm]+base.CONFIG.TIE_EPSILON||(Math.abs(util-nu[nm])<=base.CONFIG.TIE_EPSILON&&rt>nr[nm]+base.CONFIG.TIE_EPSILON)){nu[nm]=util;nr[nm]=rt;np[nm]=[...paths[mask],{slotIndex:si,playerIndex:pi}]}}}u=nu;raw=nr;paths=np;});
  let bm=-1,bu=-Infinity,br=-Infinity;for(let mask=0;mask<max;mask++){let bits=mask,count=0;while(bits){bits&=bits-1;count++;}if(count!==target||u[mask]===-Infinity)continue;if(u[mask]>bu+base.CONFIG.TIE_EPSILON||(Math.abs(u[mask]-bu)<=base.CONFIG.TIE_EPSILON&&raw[mask]>br+base.CONFIG.TIE_EPSILON)){bm=mask;bu=u[mask];br=raw[mask];}}
  const lineup=new Array(S).fill(null);(paths[bm]||[]).forEach(({slotIndex,playerIndex})=>lineup[slotIndex]=roster[playerIndex]);const assigned=lineup.filter(Boolean).length;
  return{lineup,assigned,utility:bu,rawTotal:Math.max(0,br),average:assigned?Math.max(0,br)/assigned:0,score:assigned===S?tacticScore(slots,lineup):null};

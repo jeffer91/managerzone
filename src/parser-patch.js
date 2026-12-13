@@ -24,7 +24,7 @@
   const currency = value => /(?:USD|EUR|SEK|\$|€)/i.test(strip(value)) && /\d/.test(value);
   const standaloneId = value => /^\d{1,4}[.)-]?$/.test(strip(value));
   const idOf = value => ((strip(value).match(/^(\d{1,4})/) || [])[1] || '');
-  const header = value => /^(n|nombre|valor|sueldo|edad|temp|ve|res|in|pa|rem|ca|at|ctrl|en|pl|bp|exp|ef|velocidad|resistencia|inteligencia|pases|remates|cabezazos|atajando|control de balon|entradas|pases largos|balon parado|experiencia|estado fisico)$/i.test(key(value)) || /^n nombre valor sueldo edad temp/.test(key(value));
+  const header = value => /^(n|nombre|valor|sueldo|edad|temp|ve|res|in|pa|rem|ca|at|ctrl|en|pl|bp|exp|ef|velocidad|resistencia|inteligencia|pases|remates|cabezazos|atajando|control de balon|entradas|pases largos|balon parado|experiencia|estado fisico)$/i.test(key(value)) || /^(?:(?:n|num|numero|nro|no|n o) )?nombre valor sueldo(?: |$)/.test(key(value));
   const isName = value => {
     const s = strip(value).replace(/^\d{1,4}\s*[.)-]?\s+/, '').trim();
     return !!s && !header(s) && !currency(s) && /[A-Za-zÁÉÍÓÚÜÑáéíóúüñÀ-ÿ]/.test(s) && !/^(edad|pie|velocidad|resistencia|inteligencia|pases|remates|cabezazos|atajando|control|entradas|experiencia|estado)/i.test(s) && s.length < 90;
@@ -74,6 +74,7 @@
       } else if (standaloneId(lines[i])) {
         id = idOf(lines[i]);
         for (let x = i + 1; x <= Math.min(i + 4, lines.length - 1); x++) {
+          if (standaloneId(lines[x])) break;
           if (isName(lines[x])) { nameIndex = x; break; }
         }
       } else if (isName(lines[i])) {
@@ -88,7 +89,7 @@
       for (let x = nameIndex + 1; x <= Math.min(nameIndex + 8, lines.length - 1); x++) {
         if (currency(lines[x])) currencyIndices.push(x);
         if (currencyIndices.length === 2) break;
-        if (x > nameIndex + 1 && standaloneId(lines[x])) break;
+        if (!currency(lines[x]) && (standaloneId(lines[x]) || isName(lines[x]))) break;
       }
       if (currencyIndices.length < 2) continue;
 
@@ -145,7 +146,7 @@
     const go = () => {
       clearTimeout(timer);
       timer = setTimeout(() => {
-        if (!input.value.trim()) return;
+        if (input.disabled || !input.value.trim()) return;
         const parsed = parse(input.value);
         if (parsed.length) {
           msg.textContent = `${parsed.length} jugadores detectados automáticamente · formato ${report.strategy}.`;

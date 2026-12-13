@@ -41,7 +41,7 @@ const FORMATIONS = {
   ]
 };
 
-let players = loadPlayers();
+let players = [];
 let selectedFormation = '4-3-3';
 let currentLineup = null;
 let formationResults = [];
@@ -148,10 +148,9 @@ function setFormation(name,forceBest=false){
 }
 function resolveLineup(){return currentLineup?.formation===selectedFormation?resolveStateLineup(currentLineup):getMainLineup(selectedFormation);}
 
-function renderAll(){
-  players=players.map(normalizePlayer);
+function renderAll({recalculate=true}={}){
+  if(recalculate){players=players.map(normalizePlayer);compareFormations();}
   $('#player-count').textContent=players.length;
-  compareFormations();
   renderDashboard();renderSquad();renderTactics();
   const active=$('.view.active')?.id?.replace('view-','');
   if(active&&VIEW_RENDERERS[active])VIEW_RENDERERS[active]();
@@ -169,14 +168,14 @@ function renderDashboard(){
   $('#best-formation-name').textContent=best.name;
   const visibleTie=second&&best.score?.toFixed(2)===second.score?.toFixed(2);
   $('#best-formation-reason').textContent=visibleTie?'Es la mejor estructura tras aplicar el desempate interno por punto débil, equilibrio y banco.':'Es la estructura que mejor aprovecha a tu plantilla actual con precisión interna completa.';
-  $('#best-formation-score').textContent=best.score.toFixed(2);$('#best-formation-score').classList.remove('muted');
+  $('#best-formation-score').textContent=Number.isFinite(best.score)?best.score.toFixed(2):'—';$('#best-formation-score').classList.remove('muted');
   $('#hero-action').textContent='Preparar táctica';$('#hero-action').dataset.go='tactics';
   const bestP=[...players].sort((a,b)=>b.ratings.bestScore-a.ratings.bestScore)[0];
   $('#metric-best-player').textContent=bestP.name;$('#metric-best-player-detail').textContent=`${bestP.ratings.bestRole} · ${bestP.ratings.bestScore.toFixed(1)}/10`;
   const need=roleNeed(best.name);$('#metric-need').textContent=ROLE_LABELS[need.role]||need.role;$('#metric-need-detail').textContent=`Fortaleza actual ${need.score.toFixed(1)}/10`;
   const total=players.reduce((s,p)=>s+p.value,0);$('#metric-value').textContent=fmtUSD(total);$('#metric-value-detail').textContent=`${players.length} jugadores`;
   $('#formation-ranking').className='formation-ranking';
-  $('#formation-ranking').innerHTML=formationResults.map((f,i)=>`<div class="formation-row"><b>${i+1}. ${f.name}</b><div class="bar"><span style="width:${Math.max(0,Math.min(100,f.score*10))}%"></span></div><strong>${f.score.toFixed(2)}</strong></div>`).join('');
+  $('#formation-ranking').innerHTML=formationResults.map((f,i)=>`<div class="formation-row"><b>${i+1}. ${f.name}</b><div class="bar"><span style="width:${Math.max(0,Math.min(100,f.score*10))}%"></span></div><strong>${Number.isFinite(f.score)?f.score.toFixed(2):'—'}</strong></div>`).join('');
   $('#line-strengths').className='strength-list';
   $('#line-strengths').innerHTML=MZEngine.ROLES.map(role=>{const score=averageRole(role,best.name),top=[...players].sort((a,b)=>roleRating(b,role)-roleRating(a,role))[0];return `<div class="strength-item"><span class="role">${role}</span><div class="bar"><span style="width:${score*10}%"></span></div><strong>${score.toFixed(1)}</strong><small>Mejor: ${escapeHtml(top.name)} ${roleRating(top,role).toFixed(1)}</small></div>`;}).join('');
 }
@@ -196,7 +195,7 @@ function renderTactics(){
   if(!FORMATIONS[selectedFormation])selectedFormation=formationResults[0].name;
   if(!lineupStates[selectedFormation]){const result=getFormationResult(selectedFormation);lineupStates[selectedFormation]={formation:selectedFormation,players:(result?.lineup||[]).map(p=>p?.uid||null)};}
   currentLineup=lineupStates[selectedFormation];
-  list.innerHTML=formationResults.map(f=>`<button class="formation-btn ${f.name===selectedFormation?'active':''}" data-formation="${f.name}"><span>${f.name}</span><strong>${f.score.toFixed(2)}</strong></button>`).join('');
+  list.innerHTML=formationResults.map(f=>`<button class="formation-btn ${f.name===selectedFormation?'active':''}" data-formation="${f.name}"><span>${f.name}</span><strong>${Number.isFinite(f.score)?f.score.toFixed(2):'—'}</strong></button>`).join('');
   list.querySelectorAll('button').forEach(button=>button.addEventListener('click',()=>setFormation(button.dataset.formation,false)));
   const slots=FORMATIONS[selectedFormation],lineup=resolveLineup(),score=tacticScore(slots,lineup);
   $('#pitch-formation-title').textContent=selectedFormation;$('#current-tactic-score').textContent=Number.isFinite(score)?`${score.toFixed(2)} / 10`:'— / 10';
@@ -228,12 +227,81 @@ function switchView(name){
   $$('.view').forEach(v=>v.classList.toggle('active',v===target));$$('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.view===name));
   const meta=VIEW_META[name]||[name,''];$('#page-title').textContent=meta[0];$('#page-subtitle').textContent=meta[1];
   if(name==='tactics')renderTactics();
+  if(name==='dashboard')renderDashboard();
   if(VIEW_RENDERERS[name])VIEW_RENDERERS[name]();
+}
+
+let analysisRunning=false;
+
+function compareInWorker(roster,onProgress){
+  return new Promise((resolve,reject)=>{
+    let worker;
+    try{worker=new Worker('./analysis-worker.js');}catch(error){reject(error);return;}
+    const finish=(callback,value)=>{worker.terminate();callback(value);};
+    worker.onmessage=({data})=>{
+      if(data.type==='progress')onProgress(data.done,data.total,data.name);
+      else if(data.type==='result')finish(resolve,data.results);
+      else if(data.type==='error')finish(reject,new Error(data.message));
+    };
+    worker.onerror=event=>finish(reject,new Error(event.message||'No se pudo iniciar el motor de análisis'));
+    worker.onmessageerror=()=>finish(reject,new Error('Respuesta del motor no válida'));
+    try{worker.postMessage({formations:FORMATIONS,roster});}catch(error){finish(reject,error);}
+  });
+}
+
+async function analyzeRoster(parsed,{restoring=false}={}){
+  if(analysisRunning)return;
+  analysisRunning=true;
+  const previous={players,formationResults,selectedFormation,lineupStates,currentLineup};
+  const oldView=$('.view.active')?.id?.replace('view-','')||'dashboard';
+  const button=$('#analyze-btn'),msg=$('#import-message'),label=button.textContent;
+  const controls=[...$('.nav-item'),button,$('#roster-input'),$('#clear-input-btn'),$('#load-demo-btn'),$('#reset-btn'),$('#hero-action')].filter(Boolean);
+  const disabled=controls.map(control=>control.disabled);
+  controls.forEach(control=>control.disabled=true);
+  button.textContent='Analizando…';
+  const status=document.createElement('div');status.className='panel';status.setAttribute('role','status');
+  status.style.cssText='margin-bottom:12px;padding:12px 16px;display:grid;gap:8px';
+  const progressText=document.createElement('strong'),progress=document.createElement('progress');
+  progress.max=Object.keys(FORMATIONS).length;progress.value=0;progress.style.cssText='width:100%;accent-color:var(--green)';
+  status.append(progressText,progress);
+  const update=(done,total,name)=>{progress.max=total;progress.value=done;progressText.textContent=parsed.length+' jugadores · '+done+'/'+total+' formaciones'+(name?' · '+name:'');};
+  try{
+    players=parsed.map(normalizePlayer);formationResults=[];resetLineupStates();
+    $('#player-count').textContent=players.length;renderSquad();
+    if(!restoring)switchView('squad');
+    ($('.view.active')||$('#view-squad')).prepend(status);
+    update(0,progress.max,'Preparando análisis');
+    msg.textContent='Analizando plantilla…';msg.className='import-message';
+    let results;
+    try{results=await compareInWorker(players,update);}
+    catch(error){
+      console.warn('Motor en segundo plano no disponible; usando cálculo local optimizado.',error);
+      update(0,progress.max,'Motor local');
+      await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,0)));
+      results=MZEngine.compareFormations(FORMATIONS,players);
+    }
+    formationResults=results;
+    selectedFormation=formationResults[0]?.name||'4-3-3';
+    currentLineup=lineupStates[selectedFormation]={formation:selectedFormation,players:(getFormationResult(selectedFormation)?.lineup||[]).map(p=>p?.uid||null)};
+    renderAll({recalculate:false});
+    if(!restoring)savePlayers();
+    notifyRosterChanged();
+    msg.textContent=players.length+' jugadores detectados y analizados.';msg.className='import-message ok';
+  }catch(error){
+    ({players,formationResults,selectedFormation,lineupStates,currentLineup}=previous);
+    console.error('Error al analizar plantilla',error);
+    switchView(restoring?oldView:'import');
+    msg.textContent='No se pudo completar el análisis: '+(error?.message||'Revisa los datos.');msg.className='import-message error';
+    if(restoring){switchView('import');}
+    try{renderAll({recalculate:false});}catch(renderError){console.error(renderError);}
+  }finally{
+    status.remove();controls.forEach((control,i)=>control.disabled=disabled[i]);button.textContent=label;analysisRunning=false;
+  }
 }
 
 function installEvents(){
   $$('.nav-item').forEach(b=>b.addEventListener('click',()=>switchView(b.dataset.view)));$$('[data-go]').forEach(b=>b.addEventListener('click',()=>switchView(b.dataset.go)));
-  $('#analyze-btn').addEventListener('click',()=>{const parsed=parseRoster($('#roster-input').value),msg=$('#import-message');if(!parsed.length){msg.textContent='No pude detectar filas de jugadores. Revisa que hayas pegado la tabla completa.';msg.className='import-message error';return;}players=parsed;savePlayers();resetLineupStates();compareFormations();selectedFormation=formationResults[0]?.name||'4-3-3';setFormation(selectedFormation,true);renderAll();notifyRosterChanged();msg.textContent=`${players.length} jugadores detectados y analizados.`;msg.className='import-message ok';switchView('squad');});
+  $('#analyze-btn').addEventListener('click',()=>{if(analysisRunning)return;const msg=$('#import-message');try{const parsed=parseRoster($('#roster-input').value);if(!parsed.length){msg.textContent='No pude detectar filas de jugadores. Revisa que hayas pegado la tabla completa.';msg.className='import-message error';return;}analyzeRoster(parsed);}catch(error){msg.textContent='No se pudo leer la plantilla: '+error.message;msg.className='import-message error';}});
   $('#clear-input-btn').addEventListener('click',()=>{$('#roster-input').value='';$('#import-message').textContent='';});$('#load-demo-btn').addEventListener('click',()=>{$('#roster-input').value=DEMO_DATA;});
   $('#player-search').addEventListener('input',renderSquad);$('#role-filter').addEventListener('change',renderSquad);$('#reset-lineup-btn').addEventListener('click',()=>setFormation(selectedFormation,true));
   $('#modal-close').addEventListener('click',()=>$('#player-modal').classList.add('hidden'));$('#player-modal').addEventListener('click',e=>{if(e.target.id==='player-modal')$('#player-modal').classList.add('hidden');});
@@ -263,4 +331,5 @@ const DEMO_DATA=`| N° | Nombre | Valor | Sueldo | Edad | Temp | Ve | Res | In |
 | 20 | Roman Villela | 320191 USD | 4810 USD | 19 | 80 | 4 | 5 | 1 | 5 | 1 | 0 | 2 | 5 | 1 | 7 | 2 | 2 | 7 |`;
 
 installEvents();renderAll();
-if(players.length){selectedFormation=formationResults[0]?.name||selectedFormation;setFormation(selectedFormation,true);}
+// Restore only after all parser, formation and UI layers have installed.
+document.addEventListener('DOMContentLoaded',()=>{const restored=loadPlayers();if(restored.length)analyzeRoster(restored,{restoring:true});},{once:true});

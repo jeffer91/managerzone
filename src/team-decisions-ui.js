@@ -7,6 +7,7 @@ const clamp=(n,min=0,max=100)=>Math.max(min,Math.min(max,Number(n)||0));
 const usd=n=>new Intl.NumberFormat('es-EC',{style:'currency',currency:'USD',maximumFractionDigits:0}).format(Number(n)||0);
 let needFormation='';
 const simulationCache=new Map();
+let decisionCache=null,saleCache=null;
 
 function ensureStyles(){
  if(document.getElementById('team-decisions-styles'))return;
@@ -16,8 +17,9 @@ function ensureStyles(){
 }
 function currentFormation(){return needFormation&&FORMATIONS[needFormation]?needFormation:(formationResults?.[0]?.name||selectedFormation||Object.keys(FORMATIONS)[0]);}
 function decision(name=currentFormation()){
- const slots=FORMATIONS[name],lineup=getMainLineup(name);if(!slots||!lineup||lineup.some(p=>!p))return null;
- const analysis=MZEngine.analyzeTeam(slots,lineup),bottleneck=D.diagnoseBottleneck(analysis),needs=D.rankNeeds(slots,lineup,players);return{name,slots,lineup,analysis,bottleneck,needs,first:needs[0]||null};
+ const slots=FORMATIONS[name],lineup=getMainLineup(name);if(!slots||!lineup||lineup.length!==slots.length||lineup.some(p=>!p))return null;
+ const key=JSON.stringify([name,slots,players,lineup.map(p=>p.uid)]);if(decisionCache?.key===key)return decisionCache.value;
+ const analysis=MZEngine.analyzeTeam(slots,lineup);if(!analysis)return null;const bottleneck=D.diagnoseBottleneck(analysis),needs=D.rankNeeds(slots,lineup,players),value={name,slots,lineup,analysis,bottleneck,needs,first:needs[0]||null};decisionCache={key,value};return value;
 }
 function deltaHtml(deltas){return Object.entries(deltas||{}).filter(([,v])=>Math.abs(v)>=.02).sort((a,b)=>Math.abs(b[1])-Math.abs(a[1])).slice(0,5).map(([k,v])=>`<b class="${v>0?'up':'down'}">${esc(D.COMPONENT_SHORT[k]||k)} ${v>=0?'+':''}${v.toFixed(2)}</b>`).join('');}
 function priorityPercent(item){if(item.kind==='monitor')return 20;return Math.round(clamp((item.kind==='depth'?25:40)+item.impact*(item.kind==='depth'?90:115),0,99));}
@@ -45,23 +47,23 @@ function renderNeedsTeam(){
  document.getElementById('team-buy-market')?.addEventListener('click',()=>{marketTarget(n,d.name);switchView('market');});
 }
 function patchDashboard(){
- if(!players.length||!formationResults?.length)return;const d=decision(formationResults[0].name);if(!d?.first)return;
+ if(!document.getElementById('view-dashboard')?.classList.contains('active')||!players.length||!formationResults?.length)return;const d=decision(formationResults[0].name);if(!d?.first)return;
  const t=document.getElementById('metric-need'),s=document.getElementById('metric-need-detail');if(t)t.textContent=d.bottleneck.label;if(s)s.textContent=d.first.kind==='starter'?`${d.first.code} · ${d.first.position} · mejora XI ${d.first.gain>=0?'+':''}${d.first.gain.toFixed(2)}`:d.first.kind==='depth'?`${d.first.code} · ${d.first.position} · prioridad de relevo`:`${d.first.code} · ${d.first.position} · sin compra urgente`;
 }
 function renderFunctionalBench(lineup){
  const wrap=document.getElementById('bench-list');if(!wrap)return;const bench=D.selectMzBench(players,lineup);
- wrap.innerHTML=bench.length?bench.map((x,i)=>`<div class="bench-item"><span class="bench-function">${i+1} · ${esc(x.label)}</span><strong>${esc(x.player.name)}</strong><span>${x.score.toFixed(1)}/10 · cobertura funcional</span></div>`).join(''):'<div class="empty-state">No quedan jugadores suficientes.</div>';
+ wrap.innerHTML=bench.length?bench.map((x,i)=>`<div class="bench-item"><div class="bench-head"><span class="bench-function">${i+1} · ${esc(x.label)}</span><span class="bench-number" style="flex-shrink:0" title="Número de jugador">${esc(window.MZBoard.numberBadge(x.player))}</span></div><strong>${esc(x.player.name)}</strong><span>${x.score.toFixed(1)}/10 · cobertura funcional</span></div>`).join(''):'<div class="empty-state">No quedan jugadores suficientes.</div>';
  const help=wrap.closest('.bench-panel')?.querySelector('.help');if(help)help.textContent='Orden MZ: POR → DEF → VOL → DEL → Comodín, elegido por la función que mejor cubre.';
 }
 function patchFinance(){
  if(!window.MZFinanceEngine?.analyze||MZFinanceEngine.analyze.__teamDecision)return;const prev=MZFinanceEngine.analyze;
- const wrapped=function(report,context={}){const out=prev(report,context);if(typeof FORMATIONS==='undefined'||!context.players?.length)return out;const sale=D.saleCandidates(FORMATIONS,context.players,context.lineup||[],3);return{...out,saleCandidates:sale};};wrapped.__teamDecision=true;MZFinanceEngine.analyze=wrapped;
+ const wrapped=function(report,context={}){const out=prev(report,context);if(typeof FORMATIONS==='undefined'||!context.players?.length)return out;const key=JSON.stringify([FORMATIONS,context.players,(context.lineup||[]).map(p=>p?.uid)]);if(saleCache?.key!==key)saleCache={key,value:D.saleCandidates(FORMATIONS,context.players,context.lineup||[],3)};return{...out,saleCandidates:saleCache.value};};wrapped.__teamDecision=true;MZFinanceEngine.analyze=wrapped;
 }
 function financeAnalysis(){
  try{const h=window.MZFinance?.history?.()||[],latest=h.slice().sort((a,b)=>(Number(b.savedAt)||0)-(Number(a.savedAt)||0))[0];if(!latest?.report)return null;const state=MZFinanceEngine.snapshotStatus(window.MZFinance?.snapshot?.()||null),reserveWeeks=Number(localStorage.getItem('mz_tactical_lab_finance_reserve_weeks_v1'))||4;return MZFinanceEngine.analyze(latest.report,{players,lineup:getActiveMainLineup(),availableBalance:state.fresh?state.balance:null,reserveWeeks});}catch{return null;}
 }
 function decorateFinance(){
- const view=document.getElementById('view-finance');if(!view)return;const a=financeAnalysis();if(!a?.saleCandidates?.length)return;const byName=new Map(a.saleCandidates.map(x=>[x.name,x]));
+ const view=document.getElementById('view-finance');if(!view?.classList.contains('active')||!view.querySelector('.fin-player:not([data-team-sale="1"])'))return;const a=financeAnalysis();if(!a?.saleCandidates?.length)return;const byName=new Map(a.saleCandidates.map(x=>[x.name,x]));
  view.querySelectorAll('.fin-player').forEach(row=>{if(row.dataset.teamSale==='1')return;const name=row.querySelector('span>b')?.textContent?.trim(),c=byName.get(name);if(!c)return;const holder=row.querySelector('span');if(holder){const note=document.createElement('small');note.className='team-sale-reason';note.innerHTML=`Impacto al vender: <b>−${Number(c.scoreDrop||0).toFixed(2)}</b> táctica · ahorro ${usd(c.salary)}/sem · ${esc(c.reason)}`;holder.appendChild(note);row.dataset.teamSale='1';}});
 }
 function patchCandidateSimulation(){
@@ -74,7 +76,7 @@ function decorateMarket(){
  const parts=Object.entries(sim.componentDeltas||{}).filter(([,v])=>Math.abs(v)>=.02).sort((a,b)=>Math.abs(b[1])-Math.abs(a[1])).slice(0,4);box.innerHTML=parts.map(([k,v])=>`<span class="${v>0?'up':''}">${esc(D.COMPONENT_SHORT[k]||k)} ${v>=0?'+':''}${v.toFixed(2)}</span>`).join('')+(sim.rawGain>0&&sim.gain===0?`<span class="note">Mejora total +${sim.rawGain.toFixed(2)}: demasiado pequeña para justificar cambiar el XI</span>`:'');foot.appendChild(box);card.dataset.teamDecisions='1';});
 }
 function patchYouth(){
- const view=document.getElementById('view-youth');if(!view||view.querySelector('.youth-functions')||!players.length)return;const ctx=MZEngine.eligibleYouth(players,getActiveMainLineup(),MZ_CONFIG.YOUTH_MAX_AGE);const list=(ctx?.eligible||[]).map(p=>{const scores=D.functionalScores(p),best=Object.entries(scores).sort((a,b)=>b[1]-a[1])[0];const def=D.functionDefinitions().find(f=>f.key===best?.[0]);return{p,label:def?.label||'Perfil',score:best?.[1]||0};}).sort((a,b)=>b.score-a.score).slice(0,4);if(!list.length)return;
+ const view=document.getElementById('view-youth');if(!view?.classList.contains('active')||view.querySelector('.youth-functions')||!players.length)return;const ctx=MZEngine.eligibleYouth(players,getActiveMainLineup(),MZ_CONFIG.YOUTH_MAX_AGE);const list=(ctx?.eligible||[]).map(p=>{const scores=D.functionalScores(p),best=Object.entries(scores).sort((a,b)=>b[1]-a[1])[0];const def=D.functionDefinitions().find(f=>f.key===best?.[0]);return{p,label:def?.label||'Perfil',score:best?.[1]||0};}).sort((a,b)=>b.score-a.score).slice(0,4);if(!list.length)return;
  const panel=document.createElement('article');panel.className='panel youth-functions';panel.innerHTML=`<div class="panel-head"><div><span class="eyebrow">PERFIL FUNCIONAL ACTUAL</span><h3>Qué función cubre hoy cada juvenil</h3></div></div><div class="youth-function-grid">${list.map(x=>`<div class="youth-function-card"><span>${esc(x.label)}</span><strong>${esc(x.p.name)}</strong><small>${x.score.toFixed(1)}/10 · compatibilidad actual; la app no estima potencial futuro</small></div>`).join('')}</div>`;view.appendChild(panel);
 }
 function installUI(){
@@ -86,7 +88,7 @@ function installUI(){
  const market=document.getElementById('view-market');if(market)new MutationObserver(()=>decorateMarket()).observe(market,{childList:true,subtree:true});
  const finance=document.getElementById('view-finance');if(finance)new MutationObserver(()=>decorateFinance()).observe(finance,{childList:true,subtree:true});
  document.addEventListener('mz:main-lineup-changed',()=>{needFormation='';setTimeout(()=>{patchDashboard();patchYouth();decorateMarket();decorateFinance();},0);});
- document.addEventListener('mz:roster-changed',()=>{needFormation='';simulationCache.clear();setTimeout(()=>{patchDashboard();patchYouth();decorateFinance();},0);});
+ document.addEventListener('mz:roster-changed',()=>{needFormation='';simulationCache.clear();decisionCache=null;saleCache=null;setTimeout(()=>{patchDashboard();patchYouth();decorateFinance();},0);});
  setTimeout(()=>{patchDashboard();patchYouth();decorateMarket();decorateFinance();},0);
 }
 installUI();
