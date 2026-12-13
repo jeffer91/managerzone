@@ -37,3 +37,5 @@
 .st-pagination button{padding:6px 10px}.st-pagination button:disabled{opacity:.35;cursor:default}
 .st-empty-message{padding:10px 0;color:var(--muted);font-size:13px}
 @media(max-width:650px){.st-order-summary{grid-template-columns:1fr}.st-tab{padding:6px 8px}}
+
+.st-compact .st-metrics{margin-bottom:0;gap:8px}.st-compact .st-metric{padding:9px 11px}.st-pending{color:var(--gold);font-weight:800}.st-compact .st-two{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr)}@media(max-width:1000px){.st-compact .st-two{grid-template-columns:1fr}}

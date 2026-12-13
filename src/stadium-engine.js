@@ -100,7 +100,9 @@ function parseStadium(raw){
    const n=m?integer(m[1]):null;
    if(n!==null&&Number.isSafeInteger(n)){if(inventory[b.id]!==undefined&&inventory[b.id]!==n)errors.push('Inventario contradictorio: '+b.id);else inventory[b.id]=n;}
  }
- for(const b of blocks(text.slice(heading))){
+ const constructionIndex=text.search(/construccion\s+en\s+progreso/);
+ const hasWorks=constructionIndex>=0;
+ for(const b of blocks(text.slice(heading,hasWorks?constructionIndex:undefined))){
    // Currency and usage delimit the row, so dates and prose cannot become a price.
    const moneyMatches=[...b.body.matchAll(/(\d[\d .,]*?)\s*usd/g)];
    if(moneyMatches.length<2)continue;
@@ -120,10 +122,37 @@ function parseStadium(raw){
  for(const t of TYPES){
    if(inventory[t.id]===undefined)errors.push('Falta cantidad actual: '+t.label);
    if(t.id!=='clinic'&&!rows[t.id])errors.push('Faltan ingresos/ocupación: '+t.label);
-   if(rows[t.id]&&inventory[t.id]!==undefined&&inventory[t.id]!==rows[t.id].units)errors.push('Cantidad no coincide: '+t.label);
+   // Last match may precede completed works; planner checks comparability.
+ }
+ const projects=[];
+ let aidCents=null,cashCents=null;
+ if(hasWorks){
+   const section=text.slice(constructionIndex),balanceAt=section.search(/asistencia\s+del\s+estadio\s+disponible|activos\s+del\s+equipo/);
+   const worksText=balanceAt>=0?section.slice(0,balanceAt):section;
+   for(const b of blocks(worksText)){
+     const m=b.body.match(/^[\s|]*(\d+(?:[ .,]\d{3})*)[\s|]+(\d{4}-\d{2}-\d{2})[\s|]+(\d+(?:[ .,]\d{3})*)(?=[\s|]|$)/);
+     if(!m){if(/^[\s|]*\d/.test(b.body))errors.push('Obra incompleta: '+b.id);continue;}
+     const quantity=integer(m[1]),workers=integer(m[3]),date=m[2],parsedDate=new Date(date+'T00:00:00Z');
+     if(!Number.isSafeInteger(quantity)||quantity<=0||quantity>1000000||!Number.isSafeInteger(workers)||workers<0||!Number.isFinite(+parsedDate)||parsedDate.toISOString().slice(0,10)!==date){errors.push('Obra inválida: '+b.id);continue;}
+     projects.push({id:b.id,quantity,date,workers});
+   }
+   if(!projects.length&&!/fecha\s+de\s+finalizacion|no\s+(?:hay|tienes|existen)|ninguna\s+(?:obra|construccion)/.test(worksText))errors.push('No se pudo verificar la tabla de obras.');
+   function balance(label){const m=section.match(new RegExp('(?:^|[\\n\\t|])[ \\t|]*'+label.replace(/ /g,'\\s+')+'[\\s|:()?¿]*'+amount));return m?cents(m[1]):null;}
+   aidCents=balance('asistencia del estadio disponible');cashCents=balance('activos del equipo');
+   if(aidCents===null||cashCents===null)errors.push('Faltan fondos actuales en Construcción en progreso.');
  }
  const match=source.match(/(?:[?&]|\\&)mid=(\d+)/i);
- return {valid:!errors.length,errors,inventory,rows,matchId:match?match[1]:null};
+ return {valid:!errors.length,errors,inventory,rows,matchId:match?match[1]:null,hasWorks,projects:projects.sort((a,b)=>a.date.localeCompare(b.date)),aidCents,cashCents};
+}
+function committed(observation){
+ const pending=Object.fromEntries(TYPES.map(t=>[t.id,0]));
+ for(const p of observation?.projects||[])if(Object.hasOwn(pending,p.id))pending[p.id]+=p.quantity;
+ return pending;
+}
+function combine(snapshot,observation){
+ if(!snapshot?.valid)return null;
+ if(!observation?.valid)return snapshot;
+ return {...snapshot,rows:Object.fromEntries(TYPES.map(t=>[t.id,{...snapshot.rows[t.id],current:observation.inventory[t.id]}])),aidCents:observation.aidCents??snapshot.aidCents,cashCents:observation.cashCents??snapshot.cashCents};
 }
 function targets(country,division,custom){
  const ref=REFERENCES[country]?.[Number(division)],n=ref?ref[0]:Number(custom);
@@ -151,7 +180,8 @@ function recommend(snapshot,target,options={}){
  const cap=Math.round(Number(options.budget??250000)*100),own=Math.round(Number(options.ownLimit??0)*100);
  if(!Number.isSafeInteger(cap)||cap<0||!Number.isSafeInteger(own)||own<0)throw Error('Presupuesto inválido.');
  const budget=Math.min(cap,snapshot.aidCents+(options.allowOwn?Math.min(own,snapshot.cashCents):0));
- const rows=TYPES.map(t=>{const x=snapshot.rows[t.id],goal=target[t.id];if(!Number.isSafeInteger(goal)||goal<0)throw Error('Objetivo inválido: '+t.label);return {...t,...x,goal,deficit:Math.max(0,goal-x.current),add:0};});
+ const pending=committed(options.observation);
+ const rows=TYPES.map(t=>{const x=snapshot.rows[t.id],goal=options.minimumAll&&t.capacity?Math.max(1,target[t.id]):target[t.id],inProgress=pending[t.id],committed=x.current+inProgress;if(!Number.isSafeInteger(goal)||goal<0)throw Error('Objetivo inválido: '+t.label);return {...t,...x,goal,inProgress,committed,deficit:Math.max(0,goal-committed),add:0};});
  const totalNeed=rows.reduce((v,r)=>v+r.deficit*r.costCents,0);
  const obs=options.observation?.valid?options.observation:null;
  const matches=Math.max(0,Math.min(7,Number(options.matches??1)||0));
@@ -162,18 +192,19 @@ function recommend(snapshot,target,options={}){
    r.usage=fresh?m.usage:null;
    r.observed=Boolean(fresh&&m.capacity>0);
    if(!obs){r.step=r.deficit;continue;}
+   if(options.minimumAll&&r.committed===0&&(r.capacity||r.id==='clinic')){r.step=Math.min(r.deficit,1);r.reason='Instalación inicial de prueba';continue;}
    if(r.id==='clinic'){r.step=0;continue;}
    if(fresh&&m.capacity>0){
      const full=m.visitors===m.capacity,near=m.usage>=90;
-     r.step=full?Math.min(r.deficit,Math.max(1,Math.ceil(r.current*(r.capacity ? .5 : .20)))):near?Math.min(r.deficit,Math.max(1,Math.ceil(r.current*.05))):0;
+     r.step=full?Math.min(r.deficit,Math.max(0,Math.max(1,Math.ceil(r.current*(r.capacity ? .5 : .20)))-r.inProgress)):near?Math.min(r.deficit,Math.max(0,Math.max(1,Math.ceil(r.current*.05))-r.inProgress)):0;
      // Near-full is advisory for seats; only expand proven saturated services.
      if(r.capacity&&!full)r.step=0;
      r.reason=full?'Saturado (100%)':near?'Cerca del límite':'Capacidad disponible';
-   }else if(fresh&&r.current===0&&r.id==='vip'){
+   }else if(fresh&&r.committed===0&&r.id==='vip'){
      const seatsFull=['stands','seats'].some(id=>obs.rows[id]?.usage===100);
      r.step=seatsFull?Math.min(r.deficit,Math.max(1,Math.round(capacity(obs.inventory)*.02))):0;
      r.reason='Sin uso medido: prueba para equilibrar el 2% VIP';
-   }else if(fresh&&r.current===0&&r.id==='restaurant'){
+   }else if(fresh&&r.committed===0&&r.id==='restaurant'){
      const seatsFull=['stands','seats'].some(id=>obs.rows[id]?.usage===100);
      r.step=seatsFull&&matches*r.rate*r.capacity>r.maintenance?Math.min(r.deficit,1):0;
      r.reason='Sin uso medido: prueba de una unidad, no demanda confirmada';
@@ -191,9 +222,9 @@ function recommend(snapshot,target,options={}){
    candidates.sort((a,b)=>(a.add+1)/a.step-(b.add+1)/b.step||a.priority-b.priority||a.costCents-b.costCents);
    const r=candidates[0];r.add++;spent+=r.costCents;
  }
- const current=Object.fromEntries(rows.map(r=>[r.id,r.current])),future=Object.fromEntries(rows.map(r=>[r.id,r.current+r.add]));
+ const current=Object.fromEntries(rows.map(r=>[r.id,r.current])),already=Object.fromEntries(rows.map(r=>[r.id,r.committed])),future=Object.fromEntries(rows.map(r=>[r.id,r.committed+r.add]));
  const usedAid=Math.min(spent,snapshot.aidCents),ownUsed=spent-usedAid,demand=capacity(target);
- return {rows:rows.map(r=>({...r,cost:r.add*r.costCents,final:r.current+r.add})),budget,spent,usedAid,ownUsed,aidRemaining:snapshot.aidCents-usedAid,cashRemaining:snapshot.cashCents-ownUsed,unspent:budget-spent,totalNeed,stage:lo,currentCapacity:capacity(current),futureCapacity:capacity(future),targetCapacity:demand,before:estimate(current,demand,matches),after:estimate(future,demand,matches),matches,demandBased:!!obs,complete:rows.every(r=>r.add===r.deficit)};
+ return {rows:rows.map(r=>({...r,cost:r.add*r.costCents,final:r.committed+r.add})),budget,spent,usedAid,ownUsed,aidRemaining:snapshot.aidCents-usedAid,cashRemaining:snapshot.cashCents-ownUsed,unspent:budget-spent,totalNeed,stage:lo,currentCapacity:capacity(current),committedCapacity:capacity(already),futureCapacity:capacity(future),targetCapacity:demand,before:estimate(already,demand,matches),after:estimate(future,demand,matches),matches,demandBased:!!obs,complete:rows.every(r=>r.add===r.deficit)};
 }
-return {TYPES,REFERENCES,COUNTRIES,divisions,parse,parseStadium,targets,recommend,estimate,capacity};
+return {TYPES,REFERENCES,COUNTRIES,divisions,parse,parseStadium,committed,combine,targets,recommend,estimate,capacity};
 });
