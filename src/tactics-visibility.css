@@ -59,9 +59,28 @@
 
 .bench-list{display:flex;flex-direction:column;gap:9px}
 .bench-item{display:flex;flex-direction:column;gap:6px;padding:11px 12px;border:1px solid var(--line2);border-radius:11px;background:#09150e}
-.bench-head{display:flex;align-items:center;justify-content:space-between;gap:7px}
+.bench-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.bench-head > :first-child{min-width:0;overflow-wrap:anywhere}
 .bench-role{color:var(--green);font-size:8.5px;letter-spacing:.08em;font-weight:950}
-.bench-number{display:inline-grid;place-items:center;min-width:28px;height:27px;padding:0 7px;border:1px solid #31563b;border-radius:999px;background:#13241a;color:#fff;font-size:9.5px;font-weight:900}
+/* Match the specificity of the generic .bench-item span rule. */
+.bench-item .bench-number{
+  display:inline-grid;
+  place-items:center;
+  min-width:40px;
+  height:38px;
+  padding:0 8px;
+  border:2px solid #73e69a;
+  border-radius:999px;
+  background:#193c29;
+  color:#f5fff7;
+  font-size:15px;
+  line-height:1;
+  font-weight:950;
+  font-variant-numeric:tabular-nums;
+  letter-spacing:.01em;
+  flex-shrink:0;
+  box-shadow:0 0 10px rgba(78,226,125,.16);
+}
 .bench-item strong{display:block;margin:0;color:#f2faf4;font-size:12px;line-height:1.2}
 .bench-score{font-size:11px;font-weight:950;font-variant-numeric:tabular-nums}
 .bench-score.rating-high{color:var(--green)}
