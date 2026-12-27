@@ -33,10 +33,43 @@ function inputKind(raw){
  if(/detalles\s+de\s+ingresos\s+del\s+estadio|construccion\s+en\s+progreso/.test(text))return 'stadium';
  return 'costs';
 }
+// Explicit club-board targets take precedence over historical heuristics.
+function parseDirective(text){
+ const start=text.search(/solicitud\s+de\s+mejoras\s+del\s+estadio/);
+ if(start<0)return {directive:null,errors:[]};
+ const end=text.search(/formulario\s+de\s+pedido/);
+ const section=text.slice(start,end>start?end:undefined),errors=[];
+ const num=x=>Number(String(x).replace(/[ .,]/g,''));
+ const m=section.match(/incrementa\s+la\s+capacidad\s+total\s+a\s+([\d][\d .,]*?)\s+espectadores/)||
+   section.match(/mejora\s+de\s+capacidad[\s\S]*?\d[\d .,]*\s*\/\s*(\d[\d .,]*)(?=\s|$)/);
+ const capacityGoal=m?num(m[1]):null;
+ const shares=[null,null,null];
+ const entries=[...section.matchAll(/(\d+(?:[.,]\d+)?)\s*%\s*([^%]*?)(?=\d+(?:[.,]\d+)?\s*%|mejora\s+de\s+capacidad|$)/g)];
+ for(let i=0;i<3;i++){
+   const label=[/\b(?:palco|gradas|tribunas|populares)\b/,/\b(?:asientos|plateas)\b/,/\b(?:plazas\s+vip|palcos\s+vip)\b/][i];
+   const hits=entries.filter(e=>label.test(e[2]));
+   if(hits.length===1)shares[i]=Number(hits[0][1].replace(',','.'));
+ }
+ if(!Number.isSafeInteger(capacityGoal)||capacityGoal<1||capacityGoal>100000)errors.push('Falta objetivo de capacidad de la directiva.');
+ if(shares.some(v=>v===null||v<0||v>100)||Math.abs(shares.reduce((a,b)=>a+b,0)-100)>0.001)errors.push('Distribución de capacidad de la directiva incompleta o inválida.');
+ const facilities={};
+ for(const t of TYPES.slice(3)){
+   const re=new RegExp('(?:^|[\\n|])[ \\t|#]*(?:'+t.aliases.map(a=>a.replace(/ /g,'\\s+')).join('|')+')\\s*:?\\s*(\\d[\\d .,]*)\\s*\\/\\s*(\\d[\\d .,]*)(?=\\s|[|]|$)','g');
+   for(const hit of section.matchAll(re)){
+     const goal=num(hit[2]);
+     if(!Number.isSafeInteger(goal)||goal<0||goal>100000|| (Object.hasOwn(facilities,t.id)&&facilities[t.id]!==goal))errors.push('Objetivo inválido o contradictorio: '+t.label);
+     else facilities[t.id]=goal;
+   }
+ }
+ if(/mejora\s+de\s+instalaciones/.test(section)&&!Object.keys(facilities).length)errors.push('Faltan metas de instalaciones de la directiva.');
+ if(/hotdogs|perritos\s+calientes/.test(section)&&!Object.hasOwn(facilities,'hotdog'))errors.push('Falta objetivo de perritos calientes.');
+ if(/tiendas?\s+de\s+souvenirs|tienda\s+del\s+club/.test(section)&&!Object.hasOwn(facilities,'shop'))errors.push('Falta objetivo de tienda del club.');
+ return {directive:errors.length?null:{capacity:capacityGoal,shares,facilities},errors};
+}
 function parse(raw){
  if(inputKind(raw)==='stadium')return {valid:false,errors:['Es un reporte de Mi estadio, no un formulario de costes unitarios.']};
- const text=clean(raw).replace(/[\u200b-\u200f\u2060\ufeff]/g,'').replace(/[\u2028\u2029]/g,'\n').replace(/\u2212/g,'-');
- const rows={},errors=[];
+ const text=clean(String(raw).replace(/\[(Edificio actualmente en curso\.)\]\([^)]*\)/gi,'$1')).replace(/[\u200b-\u200f\u2060\ufeff]/g,'').replace(/[\u2028\u2029]/g,'\n').replace(/\u2212/g,'-');
+ const rows={},errors=[],ongoing=[];
  // When the entire page is pasted, only inspect the construction order.
  const heading=text.search(/formulario\s+de\s+pedido/);
  const form=heading>=0?text.slice(heading):text;
@@ -72,6 +105,7 @@ function parse(raw){
    }
    if(!Number.isSafeInteger(current)||current<0||current>1000000||!Number.isSafeInteger(price)||price<=0||price>1e10)continue;
    (found[type.id]??=[]).push({current,costCents:price});
+   if(/edificio actualmente en curso/.test(block))ongoing.push(type.id);
  }
  for(const t of TYPES){
    const hits=found[t.id]||[],row=hits[0];
@@ -86,7 +120,8 @@ function parse(raw){
  const aidCents=balance('asistencia del estadio disponible'),cashCents=balance('activos del equipo');
  if(aidCents===null)errors.push('Falta asistencia del estadio disponible.');
  if(cashCents===null)errors.push('Faltan activos del equipo.');
- return {valid:!errors.length,errors,rows,aidCents,cashCents};
+ const board=parseDirective(text);errors.push(...board.errors);
+ return {valid:!errors.length,errors,rows,aidCents,cashCents,directive:board.directive,fullManager:/manager de proyectos de construccion/.test(text),ongoing:[...new Set(ongoing)]};
 }
 // Ecuador has no verified division-by-division table. Use the club's own editable goal.
 const COUNTRIES=['Ecuador',...Object.keys(REFERENCES),'Personalizado'];
@@ -161,24 +196,29 @@ function combine(snapshot,observation){
  if(!observation?.valid)return snapshot;
  return {...snapshot,rows:Object.fromEntries(TYPES.map(t=>[t.id,{...snapshot.rows[t.id],current:observation.inventory[t.id]}])),aidCents:observation.aidCents??snapshot.aidCents,cashCents:observation.cashCents??snapshot.cashCents};
 }
-function targets(country,division,custom){
- const ref=REFERENCES[country]?.[Number(division)],n=ref?ref[0]:Number(custom);
+function targets(country,division,custom,directive=null){
+ const ref=REFERENCES[country]?.[Number(division)],n=directive?.capacity??(ref?ref[0]:Number(custom));
  if(!Number.isSafeInteger(n)||n<1||n>100000)throw Error('Capacidad objetivo entre 1 y 100.000.');
- const parts=[.75,.23,.02].map(p=>n*p),s=parts.map(Math.floor),order=[0,1,2].sort((a,b)=>(parts[b]-s[b])-(parts[a]-s[a])||a-b),remaining=n-s.reduce((a,b)=>a+b,0);
+ const parts=(directive?directive.shares.map(p=>p/100):[.75,.23,.02]).map(p=>n*p),s=parts.map(Math.floor),order=[0,1,2].sort((a,b)=>(parts[b]-s[b])-(parts[a]-s[a])||a-b),remaining=n-s.reduce((a,b)=>a+b,0);
  for(let i=0;i<remaining;i++)s[order[i]]++;
  const result={stands:s[0],seats:s[1],vip:s[2]},keys=['hotdog','shop','bar','fast','restaurant','hotel','clinic'];
  if(ref)keys.forEach((k,i)=>result[k]=ref[i+1]);
  else for(const t of TYPES.slice(3))result[t.id]=t.id==='clinic'?1:Math.ceil(t.demand.reduce((v,p,i)=>v+p*s[i],0)/t.capacity);
+ if(directive)Object.assign(result,directive.facilities);
  return result;
 }
 function capacity(rows){return ['stands','seats','vip'].reduce((n,k)=>n+(typeof rows[k]==='number'?rows[k]:rows[k]?.current||0),0);}
-function estimate(counts,demand,matches){
- const fans=[.75,.23,.02].map((p,i)=>Math.min(counts[TYPES[i].id],demand*p));
+function estimate(counts,demand,matches,shares=[.75,.23,.02],observation=null){
+ const fans=shares.map((p,i)=>Math.min(counts[TYPES[i].id],demand*p));
  let revenue=0,maintenance=0;
  for(const [i,t] of TYPES.entries()){
-   const units=counts[t.id]||0;maintenance+=units*t.maintenance;
-   if(i<3)revenue+=fans[i]*t.rate;
-   else if(t.demand)revenue+=Math.min(units*t.capacity,t.demand.reduce((v,p,j)=>v+p*fans[j],0))*t.rate;
+   const units=counts[t.id]||0,m=observation?.rows[t.id];
+   const rate=m?.visitors>0&&Number.isFinite(m.incomeCents)?m.incomeCents/100/m.visitors:t.rate;
+   const upkeep=m?.units>0&&Number.isFinite(m.maintenanceCents)?m.maintenanceCents/100/m.units:t.maintenance;
+   const unitCapacity=m?.units>0?m.capacity/m.units:t.capacity;
+   maintenance+=units*upkeep;
+   if(i<3)revenue+=fans[i]*rate;
+   else if(t.demand)revenue+=Math.min(units*unitCapacity,t.demand.reduce((v,p,j)=>v+p*fans[j],0))*rate;
  }
  return {attendance:fans.reduce((a,b)=>a+b,0),revenue,maintenance,weekly:revenue*matches-maintenance};
 }
@@ -187,8 +227,14 @@ function recommend(snapshot,target,options={}){
  const cap=Math.round(Number(options.budget??250000)*100),own=Math.round(Number(options.ownLimit??0)*100);
  if(!Number.isSafeInteger(cap)||cap<0||!Number.isSafeInteger(own)||own<0)throw Error('Presupuesto inválido.');
  const budget=Math.min(cap,snapshot.aidCents+(options.allowOwn?Math.min(own,snapshot.cashCents):0));
- const pending=committed(options.observation);
- const rows=TYPES.map(t=>{const x=snapshot.rows[t.id],goal=options.minimumAll&&t.capacity?Math.max(1,target[t.id]):target[t.id],inProgress=pending[t.id],committed=x.current+inProgress;if(!Number.isSafeInteger(goal)||goal<0)throw Error('Objetivo inválido: '+t.label);return {...t,...x,goal,inProgress,committed,deficit:Math.max(0,goal-committed),add:0};});
+ const pending=committed(options.observation),directive=snapshot.directive||null;
+ if(directive)target=targets('Personalizado',0,directive.capacity,directive);
+ const officialIds=directive?new Set(['stands','seats','vip',...Object.keys(directive.facilities)]):null;
+ const rows=TYPES.map(t=>{const x=snapshot.rows[t.id],inProgress=pending[t.id],committed=x.current+inProgress;
+   const goal=directive?(officialIds.has(t.id)?target[t.id]:committed):(options.minimumAll&&t.capacity?Math.max(1,target[t.id]):target[t.id]);
+   if(!Number.isSafeInteger(goal)||goal<0)throw Error('Objetivo inválido: '+t.label);
+   return {...t,...x,goal,inProgress,committed,deficit:Math.max(0,goal-committed),add:0,official:!!officialIds?.has(t.id)};
+ });
  const totalNeed=rows.reduce((v,r)=>v+r.deficit*r.costCents,0);
  const obs=options.observation?.valid?options.observation:null;
  const matches=Math.max(0,Math.min(7,Number(options.matches??1)||0));
@@ -198,9 +244,29 @@ function recommend(snapshot,target,options={}){
    const m=obs?.rows[r.id],fresh=m&&m.units===r.current;
    r.usage=fresh?m.usage:null;
    r.observed=Boolean(fresh&&m.capacity>0);
+   // Rank construction by its marginal return under full utilisation, using
+   // actual match receipts and maintenance when available (even if inventory
+   // has changed). This is a scenario, not evidence of future attendance.
+   const unitCapacity=m?.units>0?m.capacity/m.units:(r.capacity||1);
+   const measured=m?.visitors>0&&Number.isFinite(m.incomeCents);
+   const rate=measured?m.incomeCents/m.visitors:r.rate*100;
+   const upkeep=m?.units>0&&Number.isFinite(m.maintenanceCents)?m.maintenanceCents/m.units:r.maintenance*100;
+   r.returnSource=measured?'Último partido':'Referencia histórica';
+   r.netPerUnit=unitCapacity*rate*matches-upkeep;
+   r.payback=r.netPerUnit>0?r.costCents/r.netPerUnit:null;
+   if(directive){
+     r.step=r.deficit;
+     r.reason=r.official?'Meta del club y retorno estimado':'Sin demanda adicional confirmada';
+     if(r.official&&r.deficit&&fresh&&m.capacity>0&&(r.capacity?m.usage<100:m.usage<90)){
+       r.step=0;r.reason='Ocupación actual insuficiente: esperar otro partido';
+     }
+     if(r.official&&r.deficit&&r.netPerUnit<=0){r.step=0;r.reason='Retorno semanal no positivo con la frecuencia configurada';}
+     continue;
+   }
    if(!obs){r.step=r.deficit;continue;}
    if(options.minimumAll&&r.committed===0&&(r.capacity||r.id==='clinic')){r.step=Math.min(r.deficit,1);r.reason='Instalación inicial de prueba';continue;}
    if(r.id==='clinic'){r.step=0;continue;}
+   if(r.netPerUnit<=0){r.step=0;r.reason='Retorno semanal no positivo con la frecuencia configurada';continue;}
    if(fresh&&m.capacity>0){
      const full=m.visitors===m.capacity,near=m.usage>=90;
      r.step=full?Math.min(r.deficit,Math.max(0,Math.max(1,Math.ceil(r.current*(r.capacity ? .5 : .20)))-r.inProgress)):near?Math.min(r.deficit,Math.max(0,Math.max(1,Math.ceil(r.current*.05))-r.inProgress)):0;
@@ -217,21 +283,39 @@ function recommend(snapshot,target,options={}){
      r.reason='Sin uso medido: prueba de una unidad, no demanda confirmada';
    }else{r.step=0;r.reason='Sin ocupación comparable';}
  }
- const stageNeed=rows.reduce((v,r)=>v+r.step*r.costCents,0),costAt=f=>rows.reduce((v,r)=>v+Math.floor(r.step*f+1e-9)*r.costCents,0);
- // Equal proportional progress through remaining deficits, then limited rounding.
- let lo=0,hi=1;if(stageNeed<=budget)lo=1;else for(let i=0;i<48;i++){const mid=(lo+hi)/2;if(costAt(mid)<=budget)lo=mid;else hi=mid;}
- for(const r of rows)r.add=Math.min(r.step,Math.floor(r.step*lo+1e-9));
- let spent=rows.reduce((v,r)=>v+r.add*r.costCents,0);
- for(const r of rows)r.limit=Math.min(r.step,r.add+Math.max(1,Math.ceil(r.step*.05)));
- while(true){
-   const candidates=rows.filter(r=>r.add<r.limit&&r.costCents<=budget-spent);
-   if(!candidates.length)break;
-   candidates.sort((a,b)=>(a.add+1)/a.step-(b.add+1)/b.step||a.priority-b.priority||a.costCents-b.costCents);
-   const r=candidates[0];r.add++;spent+=r.costCents;
+ const stageNeed=rows.reduce((v,r)=>v+r.step*r.costCents,0);
+ function allocate(group,available){
+   if(directive){
+     // First maintain the stadium's seat mix (cheapest standing capacity first),
+     // then prioritise service units by expected payback. A limited budget
+     // must not be diverted to low-return optional facilities.
+     const ranked=group.slice().sort((a,b)=>(a.capacity?1:0)-(b.capacity?1:0)||(a.payback??Infinity)-(b.payback??Infinity)||a.priority-b.priority);
+     let spent=0;
+     for(const r of ranked){r.add=Math.min(r.step,Math.floor((available-spent)/r.costCents));spent+=r.add*r.costCents;}
+     return spent;
+   }
+   const costAt=f=>group.reduce((v,r)=>v+Math.floor(r.step*f+1e-9)*r.costCents,0);
+   let lo=0,hi=1;if(costAt(1)<=available)lo=1;else for(let i=0;i<48;i++){const mid=(lo+hi)/2;if(costAt(mid)<=available)lo=mid;else hi=mid;}
+   for(const r of group)r.add=Math.min(r.step,Math.floor(r.step*lo+1e-9));
+   let spent=group.reduce((v,r)=>v+r.add*r.costCents,0);
+   for(const r of group)r.limit=Math.min(r.step,r.add+Math.max(1,Math.ceil(r.step*.05)));
+   while(true){
+     const candidates=group.filter(r=>r.add<r.limit&&r.costCents<=available-spent);
+     if(!candidates.length)break;
+     candidates.sort((a,b)=>(a.add+1)/a.step-(b.add+1)/b.step||a.priority-b.priority||a.costCents-b.costCents);
+     const r=candidates[0];r.add++;spent+=r.costCents;
+   }
+   return spent;
  }
+ // Allocate the immediately orderable work first; reserve budget for delayed
+ // categories only with what remains. Never duplicate contracted units.
+ const immediateRows=rows.filter(r=>!r.inProgress),delayedRows=rows.filter(r=>r.inProgress);
+ const immediateSpent=allocate(immediateRows,budget);
+ const scheduledSpent=immediateRows.every(r=>r.add===r.step)?allocate(delayedRows,budget-immediateSpent):0,spent=immediateSpent+scheduledSpent;
+ const stage=stageNeed?spent/stageNeed:1;
  const current=Object.fromEntries(rows.map(r=>[r.id,r.current])),already=Object.fromEntries(rows.map(r=>[r.id,r.committed])),future=Object.fromEntries(rows.map(r=>[r.id,r.committed+r.add]));
  const usedAid=Math.min(spent,snapshot.aidCents),ownUsed=spent-usedAid,demand=capacity(target);
- return {rows:rows.map(r=>({...r,cost:r.add*r.costCents,final:r.committed+r.add})),budget,spent,usedAid,ownUsed,aidRemaining:snapshot.aidCents-usedAid,cashRemaining:snapshot.cashCents-ownUsed,unspent:budget-spent,totalNeed,stage:lo,currentCapacity:capacity(current),committedCapacity:capacity(already),futureCapacity:capacity(future),targetCapacity:demand,before:estimate(already,demand,matches),after:estimate(future,demand,matches),matches,demandBased:!!obs,complete:rows.every(r=>r.add===r.deficit)};
+ return {rows:rows.map(r=>({...r,cost:r.add*r.costCents,immediate:r.inProgress?0:r.add,scheduled:r.inProgress?r.add:0,afterDate:obs?.projects?.filter(p=>p.id===r.id).map(p=>p.date).sort().at(-1)||null,final:r.committed+r.add})),budget,spent,immediateSpent,scheduledSpent,usedAid,ownUsed,aidRemaining:snapshot.aidCents-usedAid,cashRemaining:snapshot.cashCents-ownUsed,unspent:budget-spent,totalNeed,stage,currentCapacity:capacity(current),committedCapacity:capacity(already),futureCapacity:capacity(future),targetCapacity:demand,before:estimate(already,demand,matches,directive?.shares.map(p=>p/100),obs),after:estimate(future,demand,matches,directive?.shares.map(p=>p/100),obs),matches,demandBased:!!obs,directive,goalsCommitted:rows.every(r=>r.deficit===0),complete:rows.every(r=>r.add===r.deficit)};
 }
 return {TYPES,REFERENCES,COUNTRIES,divisions,parse,parseStadium,inputKind,committed,combine,targets,recommend,estimate,capacity};
 });
