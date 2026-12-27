@@ -34,25 +34,38 @@
     const lines=String(text??'').replace(/\r\n?/g,'\n').split('\n');
     const records=[], issues=[], formats=new Set();
     const add=(cols,line,format)=>{records.push({cols,line,format});formats.add(format);};
-    // Browser clipboard may split a table row into a dorsal line, a name/value/
-    // salary line and a numeric attributes line, with tabs and blank lines.
+    // Browser clipboard may split a row into a dorsal line, name, value,
+    // salary and numeric attributes, or combine the name/value/salary cells.
     // Assemble such logical rows before testing individual physical lines.
     const nextContent = index => {while(index<lines.length && !lines[index].trim())index++;return index;};
     const fragmentCells = raw => raw.includes('\t')?raw.split('\t'):raw.includes('|')?cells(raw,'|'):null;
     const splitName = index => {
       const marker=(fragmentCells(lines[index])||[lines[index]]).map(clean).filter(Boolean);
       if(!marker.length || marker.length>2 || marker.some(v=>!/^\d{1,4}$/.test(v)))return null;
-      const n=nextContent(index+1);
+      let n=nextContent(index+1);
       if(n>=lines.length)return null;
-      const parts=fragmentCells(lines[n]);
-      if(!parts)return null;
+      const parts=fragmentCells(lines[n])||[lines[n]];
       while(parts.length && !parts[0].trim())parts.shift();
       // A repeated number or an empty/zero icon cell may precede the name.
       const prefixes=[];
       while(parts.length && /^\d{1,4}$/.test(clean(parts[0])))prefixes.push(clean(parts.shift()));
       if(!validName(parts[0]) || isHeader(parts[0]))return null;
+      while(parts.length>1 && !parts.at(-1).trim() && parts.length!==3)parts.pop();
+      // Actual ManagerZone clipboard: dorsal + tab, name, value, salary,
+      // then 15 numbers + trailing tab. Combine the separate currency lines
+      // BEFORE classifying any tabbed line as an independent player.
+      while(parts.length<3){
+        const k=nextContent(n+1);
+        if(k>=lines.length)break;
+        const money=fragmentCells(lines[k])||[lines[k]];
+        const nonempty=money.filter(v=>clean(v));
+        if(nonempty.length!==1 || !currencyWithDigits(nonempty[0]) || !/^[\d\s.$€]|^(?:USD|EUR|SEK)\b/i.test(clean(nonempty[0])))break;
+        parts.push(nonempty[0]);n=k;
+      }
       if(!parts.slice(1).some(currencyWithDigits))return null;
       while(parts.length>3 && !parts.at(-1).trim())parts.pop();
+      // Missing currency must not shift the numeric attributes into its column.
+      while(parts.length<3)parts.push('');
       const meaningfulMarker=marker.filter(v=>Number(v)!==0);
       const meaningfulPrefix=prefixes.filter(v=>Number(v)!==0);
       const numbers=[...new Set([...meaningfulMarker,...meaningfulPrefix].map(Number))];
@@ -100,6 +113,9 @@
     const fullRow=/^\s*(\d{1,4})\s+(.+?)\s+((?:\d[\d .,\u00a0\u202f]*)(?:USD|EUR|SEK|\$|€))\s+((?:\d[\d .,\u00a0\u202f]*)(?:USD|EUR|SEK|\$|€))\s*(.*)$/i;
     for(let i=0;i<remaining.length;i++){
       const {raw,line}=remaining[i], full=raw.match(fullRow);
+      // A copied screen may include the application's own import summary.
+      // This specific status line is not a dorsal/name combination.
+      if(/^\d+ detectados · \d+ válidos · \d+ rechazados · \d+ duplicados · \d+\/\d+ atributos$/.test(clean(raw)))continue;
       if(full){add([full[1],full[2],full[3],full[4],...full[5].trim().split(/\s+/)],line,'texto plano');continue;}
       const combo=raw.match(/^\s*(\d{1,4})[.)-]?\s+(.+?)\s*$/);
       const standalone=/^\d{1,4}[.)-]?$/.test(clean(raw));
@@ -161,5 +177,5 @@
     if(!records.length)report.warnings.push('No se encontraron filas de jugadores.');
     return players;
   }
-  return {parse,getReport:()=>report,KEYS,VERSION:'3.1'};
+  return {parse,getReport:()=>report,KEYS,VERSION:'3.2'};
 });

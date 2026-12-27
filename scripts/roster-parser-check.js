@@ -40,6 +40,26 @@ verify(decorated(rows),'fragmentos 2/4/16 que reproducen las 48 incidencias del 
 verify(decorated(rows,'\t',true),'fragmentos con dorsal doble e icono 0');
 verify(decorated(rows,'|'),'fragmentos con barras verticales');
 const noLinks=rows.map((c,i)=>[c[0],expected[i].name,...c.slice(2)]);
+// Exact clipboard extracted from the user's real failing v3.1 screen.
+const clipboard=JSON.parse(fs.readFileSync(path.join(__dirname,'fixtures/roster-16-clipboard.json'),'utf8'));
+function verifyClipboard(raw,label){
+  const players=parser.parse(raw);
+  assert.equal(players.length,16,label);
+  assert.deepEqual({detected:parser.getReport().detected,rejected:parser.getReport().rejected,duplicates:parser.getReport().duplicates,attributes:parser.getReport().attributes,complete:parser.getReport().complete},{detected:16,rejected:0,duplicates:0,attributes:208,complete:true},label);
+  players.forEach((p,i)=>{for(const [k,v] of Object.entries(expected[i]))if(k!=='pid')assert.equal(p[k],v,label+' '+p.name+' '+k);assert.equal(p.pid,'','Clipboard contains no PID');});
+}
+verifyClipboard(clipboard,'portapapeles real de Windows');
+verifyClipboard(clipboard.replace(/\n/g,'\r\n')+'\r\n','portapapeles real CRLF');
+verifyClipboard('PASO 1\nPega la plantilla de ManagerZone\n'+clipboard+'\nLectura incompleta. Revisa las filas indicadas antes de analizar.\n48 detectados · 0 válidos · 48 rechazados · 0 duplicados · 0/624 atributos\nAnalizar plantilla','pantalla copiada con diagnóstico anterior');
+const clipboardBroken=clipboard.replace('10 237 USD\n','');
+assert.equal(parser.parse(clipboardBroken).length,15);
+assert.equal(parser.getReport().detected,16);
+assert.equal(parser.getReport().rejected,1);
+assert.match(parser.getReport().issues[0].reason,/salario/);
+const clipboardLast=clipboard.replace(/\t4\t$/,'\t');
+assert.equal(parser.parse(clipboardLast).length,15);
+assert.equal(parser.getReport().detected,16);
+assert.equal(parser.getReport().issues[0].name,'胡雄晨');
 const plainPlayers=parser.parse(fragmented(noLinks));
 assert.equal(plainPlayers.length,16);assert.equal(parser.getReport().attributes,208);assert.equal(parser.getReport().complete,true);
 plainPlayers.forEach((p,i)=>{for(const [k,v] of Object.entries(expected[i]))if(k!=='pid')assert.equal(p[k],v);assert.equal(p.pid,'');});
@@ -86,4 +106,4 @@ const formations=vm.runInNewContext('('+app.match(/const FORMATIONS\s*=\s*({[\s\
 const results=engine.compareFormations(formations,imported);
 assert.equal(results.length,6);
 for(const f of results){assert.equal(f.lineup.length,11);assert.equal(new Set(f.lineup.map(p=>p.uid)).size,11);assert(Number.isFinite(f.score));assert.equal(f.lineup[f.slots.findIndex(s=>s.role==='POR')].pid,player.pid);}
-console.log('✓ Plantilla real: 16 jugadores, 208 atributos, clipboard fragmentado, 11 variantes, Unicode, PID, ceros, errores, duplicados, persistencia JSON y 6 formaciones');
+console.log('✓ Plantilla real: 16 jugadores, 208 atributos, clipboard fragmentado, 14 variantes, Unicode, PID, ceros, errores, duplicados, persistencia JSON y 6 formaciones');
