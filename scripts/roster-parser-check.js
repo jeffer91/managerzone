@@ -32,6 +32,13 @@ const fragmented=(source,repeatDorsal=false)=>'Núm\tNombre\tValor\tSalario\tEda
 ).join('\n');
 verify(fragmented(rows),'portapapeles fragmentado (48 fragmentos anteriores)');
 verify(fragmented(rows,true),'portapapeles con dorsal repetido');
+// Extra numeric/empty marker cells reproduce the exact 2/4/16-cell rejection pattern.
+const decorated=(source,sep='\t',zeroIcon=false)=>'Núm'+sep+'Nombre'+sep+'Valor'+sep+'Salario\n'+source.map(c=>
+  [c[0],c[0]].join(sep)+'\n'+[zeroIcon?'0':c[0],...c.slice(1,4)].join(sep)+'\n\n\n'+c.slice(4).concat('').join(sep)
+).join('\n');
+verify(decorated(rows),'fragmentos 2/4/16 que reproducen las 48 incidencias del usuario');
+verify(decorated(rows,'\t',true),'fragmentos con dorsal doble e icono 0');
+verify(decorated(rows,'|'),'fragmentos con barras verticales');
 const noLinks=rows.map((c,i)=>[c[0],expected[i].name,...c.slice(2)]);
 const plainPlayers=parser.parse(fragmented(noLinks));
 assert.equal(plainPlayers.length,16);assert.equal(parser.getReport().attributes,208);assert.equal(parser.getReport().complete,true);
@@ -79,4 +86,4 @@ const formations=vm.runInNewContext('('+app.match(/const FORMATIONS\s*=\s*({[\s\
 const results=engine.compareFormations(formations,imported);
 assert.equal(results.length,6);
 for(const f of results){assert.equal(f.lineup.length,11);assert.equal(new Set(f.lineup.map(p=>p.uid)).size,11);assert(Number.isFinite(f.score));assert.equal(f.lineup[f.slots.findIndex(s=>s.role==='POR')].pid,player.pid);}
-console.log('✓ Plantilla real: 16 jugadores, 208 atributos, clipboard fragmentado, 8 variantes, Unicode, PID, ceros, errores, duplicados, persistencia JSON y 6 formaciones');
+console.log('✓ Plantilla real: 16 jugadores, 208 atributos, clipboard fragmentado, 11 variantes, Unicode, PID, ceros, errores, duplicados, persistencia JSON y 6 formaciones');

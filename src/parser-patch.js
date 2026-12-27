@@ -38,20 +38,27 @@
     // salary line and a numeric attributes line, with tabs and blank lines.
     // Assemble such logical rows before testing individual physical lines.
     const nextContent = index => {while(index<lines.length && !lines[index].trim())index++;return index;};
+    const fragmentCells = raw => raw.includes('\t')?raw.split('\t'):raw.includes('|')?cells(raw,'|'):null;
     const splitName = index => {
-      const dorsal=clean(lines[index]);
-      if(!/^\d{1,4}$/.test(dorsal))return null;
+      const marker=(fragmentCells(lines[index])||[lines[index]]).map(clean).filter(Boolean);
+      if(!marker.length || marker.length>2 || marker.some(v=>!/^\d{1,4}$/.test(v)))return null;
       const n=nextContent(index+1);
-      if(n>=lines.length || !lines[n].includes('\t'))return null;
-      const parts=lines[n].split('\t');
-      // Leading tab belongs to the preceding cell/line break, not to the name.
+      if(n>=lines.length)return null;
+      const parts=fragmentCells(lines[n]);
+      if(!parts)return null;
       while(parts.length && !parts[0].trim())parts.shift();
-      // Some clipboard generators repeat the dorsal with the remaining cells.
-      if(clean(parts[0])===dorsal && validName(parts[1]))parts.shift();
+      // A repeated number or an empty/zero icon cell may precede the name.
+      const prefixes=[];
+      while(parts.length && /^\d{1,4}$/.test(clean(parts[0])))prefixes.push(clean(parts.shift()));
       if(!validName(parts[0]) || isHeader(parts[0]))return null;
       if(!parts.slice(1).some(currencyWithDigits))return null;
       while(parts.length>3 && !parts.at(-1).trim())parts.pop();
-      return {dorsal,n,parts};
+      const meaningfulMarker=marker.filter(v=>Number(v)!==0);
+      const meaningfulPrefix=prefixes.filter(v=>Number(v)!==0);
+      const numbers=[...new Set([...meaningfulMarker,...meaningfulPrefix].map(Number))];
+      const dorsal=String(numbers[0]??0);
+      // Never silently choose between conflicting nonzero dorsal values.
+      return {dorsal:numbers.length>1?'conflicto '+numbers.join('/'):dorsal,n,parts};
     };
     const consumed=new Set();
     for(let i=0;i<lines.length;i++){
@@ -64,8 +71,8 @@
       // never consume the next player's dorsal or use their data as padding.
       while(j<lines.length && stats.length<15 && !splitName(j)){
         const raw=lines[j];
-        if(!/^\s*\d/.test(raw) && !raw.includes('\t'))break;
-        const fields=raw.includes('\t')?raw.split('\t'):raw.trim().split(/\s+/);
+        if(!/^\s*\d/.test(raw) && !fragmentCells(raw))break;
+        const fields=fragmentCells(raw)||raw.trim().split(/\s+/);
         if(fields.length+stats.length>15 && !fields.at(-1).trim())fields.pop();
         if(fields.length+stats.length>15 && !fields[0].trim())fields.shift();
         stats.push(...fields);
@@ -154,5 +161,5 @@
     if(!records.length)report.warnings.push('No se encontraron filas de jugadores.');
     return players;
   }
-  return {parse,getReport:()=>report,KEYS};
+  return {parse,getReport:()=>report,KEYS,VERSION:'3.1'};
 });

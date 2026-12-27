@@ -256,7 +256,7 @@ async function analyzeRoster(parsed,{restoring=false}={}){
   const previous={players,formationResults,selectedFormation,lineupStates,currentLineup};
   const oldView=$('.view.active')?.id?.replace('view-','')||'dashboard';
   const button=$('#analyze-btn'),msg=$('#import-message'),label=button.textContent;
-  const controls=[...$$('.nav-item'),button,$('#roster-input'),$('#clear-input-btn'),$('#load-demo-btn'),$('#reset-btn'),$('#hero-action')].filter(Boolean);
+  const controls=[...$$('.nav-item'),button,$('#roster-input'),$('#clear-input-btn'),$('#load-demo-btn'),$('#import-file-btn'),$('#import-export-btn'),$('#import-file'),$('#reset-btn'),$('#hero-action')].filter(Boolean);
   const disabled=controls.map(control=>control.disabled);
   const status=document.createElement('div');status.className='panel';status.setAttribute('role','status');
   status.style.cssText='margin-bottom:12px;padding:12px 16px;display:grid;gap:8px';
@@ -313,6 +313,21 @@ function installEvents(){
     $('#import-message').textContent='';
   },120);};
   $('#roster-input').addEventListener('input',refreshPreview);
+  $('#import-file-btn')?.addEventListener('click',()=>$('#import-file').click());
+  $('#import-file')?.addEventListener('change',async event=>{
+    const file=event.target.files?.[0];if(!file)return;
+    try{$('#roster-input').value=await file.text();refreshPreview();}
+    catch(error){$('#import-message').textContent='No se pudo abrir el archivo: '+error.message;}
+    finally{event.target.value='';}
+  });
+  $('#import-export-btn')?.addEventListener('click',()=>{
+    const raw=$('#roster-input').value;
+    if(!raw.trim()){$('#import-message').textContent='No hay texto pegado para guardar.';return;}
+    const url=URL.createObjectURL(new Blob([raw],{type:'text/plain;charset=utf-8'}));
+    const a=document.createElement('a');a.href=url;a.download='plantilla-managerzone-original.txt';a.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  });
+  document.addEventListener('DOMContentLoaded',()=>{const label=$('#import-version');if(label)label.textContent='Importador v'+(window.MZSmartParser?.VERSION||'desconocida');},{once:true});
   $('#clear-input-btn').addEventListener('click',()=>{$('#roster-input').value='';$('#import-message').textContent='';refreshPreview();});$('#load-demo-btn').addEventListener('click',()=>{$('#roster-input').value=DEMO_DATA;refreshPreview();});
   $('#player-search').addEventListener('input',renderSquad);$('#role-filter').addEventListener('change',renderSquad);$('#reset-lineup-btn').addEventListener('click',()=>setFormation(selectedFormation,true));
   $('#modal-close').addEventListener('click',()=>$('#player-modal').classList.add('hidden'));$('#player-modal').addEventListener('click',e=>{if(e.target.id==='player-modal')$('#player-modal').classList.add('hidden');});
