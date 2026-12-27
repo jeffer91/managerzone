@@ -34,9 +34,51 @@
     const lines=String(text??'').replace(/\r\n?/g,'\n').split('\n');
     const records=[], issues=[], formats=new Set();
     const add=(cols,line,format)=>{records.push({cols,line,format});formats.add(format);};
+    // Browser clipboard may split a table row into a dorsal line, a name/value/
+    // salary line and a numeric attributes line, with tabs and blank lines.
+    // Assemble such logical rows before testing individual physical lines.
+    const nextContent = index => {while(index<lines.length && !lines[index].trim())index++;return index;};
+    const splitName = index => {
+      const dorsal=clean(lines[index]);
+      if(!/^\d{1,4}$/.test(dorsal))return null;
+      const n=nextContent(index+1);
+      if(n>=lines.length || !lines[n].includes('\t'))return null;
+      const parts=lines[n].split('\t');
+      // Leading tab belongs to the preceding cell/line break, not to the name.
+      while(parts.length && !parts[0].trim())parts.shift();
+      // Some clipboard generators repeat the dorsal with the remaining cells.
+      if(clean(parts[0])===dorsal && validName(parts[1]))parts.shift();
+      if(!validName(parts[0]) || isHeader(parts[0]))return null;
+      if(!parts.slice(1).some(currencyWithDigits))return null;
+      while(parts.length>3 && !parts.at(-1).trim())parts.pop();
+      return {dorsal,n,parts};
+    };
+    const consumed=new Set();
+    for(let i=0;i<lines.length;i++){
+      const start=splitName(i);
+      if(!start)continue;
+      const {dorsal,n,parts}=start;
+      const stats=[];
+      let j=nextContent(n+1);
+      // Incomplete or malformed attributes remain errors for this player;
+      // never consume the next player's dorsal or use their data as padding.
+      while(j<lines.length && stats.length<15 && !splitName(j)){
+        const raw=lines[j];
+        if(!/^\s*\d/.test(raw) && !raw.includes('\t'))break;
+        const fields=raw.includes('\t')?raw.split('\t'):raw.trim().split(/\s+/);
+        if(fields.length+stats.length>15 && !fields.at(-1).trim())fields.pop();
+        if(fields.length+stats.length>15 && !fields[0].trim())fields.shift();
+        stats.push(...fields);
+        j=nextContent(j+1);
+      }
+      add([dorsal,...parts,...stats],i+1,'portapapeles fragmentado');
+      for(let k=i;k<j;k++)consumed.add(k);
+      i=j-1;
+    }
     // Delimited rows are recognized independently; never choose the most populous parser.
     const remaining=[];
     for(let i=0;i<lines.length;i++){
+      if(consumed.has(i))continue;
       const raw=lines[i],sep=raw.includes('|')?'|':raw.includes('\t')?'\t':null;
       if(sep){
         const c=cells(raw,sep);

@@ -25,6 +25,26 @@ verify(rows.map(c=>c.join('\t')).join('\n'),'TSV');
 verify(rows.map(c=>[...c.slice(0,4),c.slice(4).join(' ')].join('\n')).join('\n'),'bloques');
 verify(rows.map(c=>c.join('\n')).join('\n'),'celdas verticales');
 verify(rows.map(c=>c.join(' ')).join('\n'),'filas planas');
+// ManagerZone browser clipboard sometimes emits 3 fragments per player:
+// dorsal + tab, name/value/salary, then age/season/13 attributes + trailing tab.
+const fragmented=(source,repeatDorsal=false)=>'Núm\tNombre\tValor\tSalario\tEdad\tNacido\n'+source.map(c=>
+  c[0]+'\t\n'+(repeatDorsal?c[0]:'')+'\t'+c.slice(1,4).join('\t')+'\n\n\n'+c.slice(4).join('\t')+'\t'
+).join('\n');
+verify(fragmented(rows),'portapapeles fragmentado (48 fragmentos anteriores)');
+verify(fragmented(rows,true),'portapapeles con dorsal repetido');
+const noLinks=rows.map((c,i)=>[c[0],expected[i].name,...c.slice(2)]);
+const plainPlayers=parser.parse(fragmented(noLinks));
+assert.equal(plainPlayers.length,16);assert.equal(parser.getReport().attributes,208);assert.equal(parser.getReport().complete,true);
+plainPlayers.forEach((p,i)=>{for(const [k,v] of Object.entries(expected[i]))if(k!=='pid')assert.equal(p[k],v);assert.equal(p.pid,'');});
+const broken=rows.map(c=>c.slice());broken[4][9]='';
+assert.equal(parser.parse(fragmented(broken)).length,15);
+assert.equal(parser.getReport().detected,16);
+assert.equal(parser.getReport().rejected,1);
+assert.match(parser.getReport().issues[0].reason,/Pases cortos/);
+const lastShort=rows.map(c=>c.slice());lastShort[15].pop();
+assert.equal(parser.parse(fragmented(lastShort)).length,15);
+assert.equal(parser.getReport().detected,16);
+assert.equal(parser.getReport().issues[0].name,'胡雄晨');
 const player=roster.at(-1);
 assert.equal(player.name,'胡雄晨');assert.equal(player.pid,'232728041');assert.equal(player.at,10);assert.equal(player.pa,0);assert.equal(player.ef,4);
 assert.equal(JSON.parse(JSON.stringify(roster)).at(-1).name,player.name);
@@ -59,4 +79,4 @@ const formations=vm.runInNewContext('('+app.match(/const FORMATIONS\s*=\s*({[\s\
 const results=engine.compareFormations(formations,imported);
 assert.equal(results.length,6);
 for(const f of results){assert.equal(f.lineup.length,11);assert.equal(new Set(f.lineup.map(p=>p.uid)).size,11);assert(Number.isFinite(f.score));assert.equal(f.lineup[f.slots.findIndex(s=>s.role==='POR')].pid,player.pid);}
-console.log('✓ Plantilla real: 16 jugadores, 208 atributos, 6 formatos, Unicode, PID, ceros, errores, duplicados, persistencia JSON y 6 formaciones');
+console.log('✓ Plantilla real: 16 jugadores, 208 atributos, clipboard fragmentado, 8 variantes, Unicode, PID, ceros, errores, duplicados, persistencia JSON y 6 formaciones');
