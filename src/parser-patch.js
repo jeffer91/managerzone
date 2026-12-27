@@ -1,168 +1,116 @@
-(() => {
+(function (root, factory) {
   'use strict';
-
-  const old = typeof parseRoster === 'function' ? parseRoster : null;
+  const api = factory();
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else root.MZSmartParser = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
   const KEYS = ['ve','res','intel','pa','rem','ca','at','ctrl','en','pl','bp','exp','ef'];
-  let report = { strategy: 'none', count: 0, warnings: [] };
-
-  const strip = value => String(value ?? '')
-    .replace(/\u00a0/g, ' ')
-    .replace(/[\u200B-\u200D\uFEFF]/g, '')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/\[\*\*(.*?)\*\*\]\([^)]*\)/g, '$1')
-    .replace(/\[(.*?)\]\([^)]*\)/g, '$1')
-    .replace(/\*\*|__/g, '')
-    .trim();
-
-  const line = value => strip(value).replace(/[ ]{2,}/g, ' ').trim();
-  const key = value => strip(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-  const money = value => {
-    const digits = strip(value).replace(/[^0-9]/g, '');
-    return digits ? Number(digits) : 0;
+  const LABELS = ['Edad','Temporada','Velocidad','Resistencia','Inteligencia','Pases cortos','Remates','Cabezazos','Portería','Control de balón','Entradas','Pases largos','Balón parado','Experiencia','Estado físico'];
+  const clean = v => String(v ?? '').replace(/&nbsp;|[\u00a0\u202f]/gi,' ')
+    .replace(/[\u200b\ufeff]/g,'').replace(/\[([^\]\n]+)\]\([^\n)]*\)/g,'$1')
+    .replace(/\*\*|__/g,'').trim();
+  const nameKey = v => clean(v).normalize('NFC').toLowerCase().replace(/\s+/g,' ');
+  const pidOf = v => String(v ?? '').match(/(?:[?&]|\\&)pid=(\d+)\b/i)?.[1] || '';
+  const integer = v => /^\d+$/.test(clean(v)) ? Number(clean(v)) : NaN;
+  const currency = /(?:USD|EUR|SEK|\$|€)/i;
+  const amount = v => {
+    const s=clean(v).replace(/^(?:USD|EUR|SEK|\$|€)\s*|\s*(?:USD|EUR|SEK|\$|€)$/gi,'').trim();
+    if (!/^(?:\d+|\d{1,3}(?:[ .,]\d{3})+)$/.test(s)) return NaN;
+    return Number(s.replace(/[ .,]/g,''));
   };
-  const currency = value => /(?:USD|EUR|SEK|\$|€)/i.test(strip(value)) && /\d/.test(value);
-  const standaloneId = value => /^\d{1,4}[.)-]?$/.test(strip(value));
-  const idOf = value => ((strip(value).match(/^(\d{1,4})/) || [])[1] || '');
-  const header = value => /^(n|nombre|valor|sueldo|edad|temp|ve|res|in|pa|rem|ca|at|ctrl|en|pl|bp|exp|ef|velocidad|resistencia|inteligencia|pases|remates|cabezazos|atajando|control de balon|entradas|pases largos|balon parado|experiencia|estado fisico)$/i.test(key(value)) || /^(?:(?:n|num|numero|nro|no|n o) )?nombre valor sueldo(?: |$)/.test(key(value));
-  const isName = value => {
-    const s = strip(value).replace(/^\d{1,4}\s*[.)-]?\s+/, '').trim();
-    return !!s && !header(s) && !currency(s) && /[A-Za-zÁÉÍÓÚÜÑáéíóúüñÀ-ÿ]/.test(s) && !/^(edad|pie|velocidad|resistencia|inteligencia|pases|remates|cabezazos|atajando|control|entradas|experiencia|estado)/i.test(s) && s.length < 90;
+  const validName = v => /\p{L}/u.test(clean(v)) && clean(v).length < 150 && !currencyWithDigits(v);
+  const currencyWithDigits = v => currency.test(clean(v)) && /\d/.test(clean(v));
+  const isHeader = v => /^(?:(?:n[úu]m(?:ero)?|n[°º]?|dorsal)\s+)?nombre(?:\s|$)/i.test(clean(v));
+  const cells = (line, sep) => {
+    const parts=line.split(sep);
+    if(sep==='|') {if(!parts[0].trim()) parts.shift(); if(!parts.at(-1).trim()) parts.pop();}
+    // ManagerZone may append an empty action column.
+    while(parts.length>19 && !parts.at(-1).trim()) parts.pop();
+    return parts;
   };
-  const cleanName = value => strip(value).replace(/^\d{1,4}\s*[.)-]?\s+/, '').replace(/\s+/g, ' ').trim();
-  const nums = value => (strip(value).match(/-?\d+/g) || []).map(Number);
-  const valid = values => values.length >= 15 && values[0] >= 14 && values[0] <= 60 && values[1] >= 0 && values[1] <= 100 && values.slice(2,15).every(n => Number.isInteger(n) && n >= 0 && n <= 10);
-
-  function player(id, name, value, salary, stats, source) {
-    if (!valid(stats) || !isName(name)) return null;
-    const a = stats.slice(0, 15);
-    const p = {
-      id: String(id || ''),
-      name: cleanName(name),
-      value: money(value),
-      salary: money(salary),
-      age: a[0], temp: a[1],
-      ve: a[2], res: a[3], intel: a[4], pa: a[5], rem: a[6], ca: a[7], at: a[8], ctrl: a[9], en: a[10], pl: a[11], bp: a[12], exp: a[13], ef: a[14],
-      importSource: source
-    };
-    try { return typeof normalizePlayer === 'function' ? normalizePlayer(p) : p; }
-    catch { return p; }
-  }
-
-  function unique(arr) {
-    const map = new Map();
-    for (const p of (arr || []).filter(Boolean)) {
-      const id = String(p.id || '').trim();
-      const dedupeKey = id ? `id:${id}` : `name:${key(p.name)}`;
-      if (!map.has(dedupeKey)) map.set(dedupeKey, p);
-    }
-    return [...map.values()];
-  }
-
-  function smart(text) {
-    const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n').map(line).filter(Boolean);
-    const out = [];
-
-    for (let i = 0; i < lines.length; i++) {
-      let id = '';
-      let nameIndex = -1;
-      const combo = lines[i].match(/^(\d{1,4})\s*[.)-]?\s+(.+)$/);
-
-      if (combo && isName(combo[2])) {
-        id = combo[1];
-        nameIndex = i;
-      } else if (standaloneId(lines[i])) {
-        id = idOf(lines[i]);
-        for (let x = i + 1; x <= Math.min(i + 4, lines.length - 1); x++) {
-          if (standaloneId(lines[x])) break;
-          if (isName(lines[x])) { nameIndex = x; break; }
-        }
-      } else if (isName(lines[i])) {
-        nameIndex = i;
-        if (i && standaloneId(lines[i - 1])) id = idOf(lines[i - 1]);
-      }
-
-      if (nameIndex < 0) continue;
-      const playerName = combo && nameIndex === i ? combo[2] : lines[nameIndex];
-      const currencyIndices = [];
-
-      for (let x = nameIndex + 1; x <= Math.min(nameIndex + 8, lines.length - 1); x++) {
-        if (currency(lines[x])) currencyIndices.push(x);
-        if (currencyIndices.length === 2) break;
-        if (!currency(lines[x]) && (standaloneId(lines[x]) || isName(lines[x]))) break;
-      }
-      if (currencyIndices.length < 2) continue;
-
-      const stats = [];
-      let end = currencyIndices[1];
-      for (let x = currencyIndices[1] + 1; x < lines.length && x <= currencyIndices[1] + 7 && stats.length < 15; x++) {
-        if (stats.length && standaloneId(lines[x])) break;
-        if (!currency(lines[x]) && !header(lines[x])) stats.push(...nums(lines[x]));
-        end = x;
-      }
-      if (!valid(stats)) continue;
-
-      const parsed = player(id || String(out.length + 1), playerName, lines[currencyIndices[0]], lines[currencyIndices[1]], stats, 'smart');
-      if (parsed) {
-        out.push(parsed);
-        i = Math.max(i, end);
-      }
-    }
-
-    return unique(out);
-  }
-
+  let report={strategy:'none',count:0,detected:0,rejected:0,duplicates:0,attributes:0,issues:[],warnings:[],complete:false};
   function parse(text) {
-    const attempts = [];
-    if (old) {
-      try { attempts.push({ strategy: 'tabla', players: unique(old(text) || []) }); }
-      catch { attempts.push({ strategy: 'tabla', players: [] }); }
+    const lines=String(text??'').replace(/\r\n?/g,'\n').split('\n');
+    const records=[], issues=[], formats=new Set();
+    const add=(cols,line,format)=>{records.push({cols,line,format});formats.add(format);};
+    // Delimited rows are recognized independently; never choose the most populous parser.
+    const remaining=[];
+    for(let i=0;i<lines.length;i++){
+      const raw=lines[i],sep=raw.includes('|')?'|':raw.includes('\t')?'\t':null;
+      if(sep){
+        const c=cells(raw,sep);
+        if(/^\d{1,4}$/.test(clean(c[0]))) {add(c,i+1,sep==='|'?'tabla Markdown':'tabulaciones');continue;}
+        if(isHeader(c.slice(0,2).join(' ')) || c.every(v=>/^[:\s-]*$/.test(v))) continue;
+        // A row with the expected table structure but a missing/invalid dorsal is a rejected candidate.
+        if(c.length>=4 && (validName(c[1]) || pidOf(c[1])) && (currencyWithDigits(c[2]) || currencyWithDigits(c[3]) || pidOf(c[1]))) {add(c,i+1,'tabla');continue;}
+      }
+      if(raw.trim()) remaining.push({raw,line:i+1});
     }
-    attempts.push({ strategy: 'inteligente', players: smart(text) });
-    attempts.sort((a, b) => b.players.length - a.players.length);
-
-    const best = attempts[0] || { strategy: 'none', players: [] };
-    const warnings = [];
-    if (best.players.length && best.players.length < 11) warnings.push('La selección parece parcial.');
-    if (!best.players.length) warnings.push('No se encontraron bloques completos de jugadores.');
-
-    report = {
-      strategy: best.strategy,
-      count: best.players.length,
-      warnings,
-      attempts: attempts.map(a => ({ strategy: a.strategy, count: a.players.length }))
-    };
-    window.MZ_LAST_PARSE_REPORT = report;
-    return best.players;
+    // Clipboard text can contain one player per line or a block of separate cells.
+    const fullRow=/^\s*(\d{1,4})\s+(.+?)\s+((?:\d[\d .,\u00a0\u202f]*)(?:USD|EUR|SEK|\$|€))\s+((?:\d[\d .,\u00a0\u202f]*)(?:USD|EUR|SEK|\$|€))\s*(.*)$/i;
+    for(let i=0;i<remaining.length;i++){
+      const {raw,line}=remaining[i], full=raw.match(fullRow);
+      if(full){add([full[1],full[2],full[3],full[4],...full[5].trim().split(/\s+/)],line,'texto plano');continue;}
+      const combo=raw.match(/^\s*(\d{1,4})[.)-]?\s+(.+?)\s*$/);
+      const standalone=/^\d{1,4}[.)-]?$/.test(clean(raw));
+      let dorsal='', name='', nameIndex=i;
+      if(combo && validName(combo[2])) {dorsal=combo[1];name=combo[2];}
+      else if(standalone && remaining[i+1] && validName(remaining[i+1].raw) && !isHeader(remaining[i+1].raw)){
+        dorsal=clean(raw).match(/^\d+/)[0];name=remaining[++nameIndex].raw;
+      } else if(validName(raw) && !isHeader(raw) && currencyWithDigits(remaining[i+1]?.raw) && currencyWithDigits(remaining[i+2]?.raw)){
+        name=raw;
+      } else continue;
+      // Only classify a block if there is a roster-like starting marker or currency pair.
+      let j=nameIndex+1;
+      const values=[];
+      for(;j<remaining.length && values.length<2;j++){
+        if(!currencyWithDigits(remaining[j].raw)) break;
+        values.push(remaining[j].raw);
+      }
+      if(!values.length && !pidOf(name) && (!dorsal || isHeader(name))) continue;
+      const stats=[];
+      for(;j<remaining.length && stats.length<15;j++){
+        const s=clean(remaining[j].raw);
+        if(!/^\d+(?:\s+\d+)*$/.test(s)) break;
+        // A new standalone dorsal followed by a name belongs to the next block.
+        if(/^\d{1,4}$/.test(s) && stats.length>0 && validName(remaining[j+1]?.raw) && !currencyWithDigits(remaining[j+1]?.raw)) break;
+        stats.push(...s.split(/\s+/));
+      }
+      add([dorsal,name,...values,...stats],line,'texto plano');
+      i=Math.max(i,j-1,nameIndex);
+    }
+    records.sort((a,b)=>a.line-b.line);
+    const players=[],seen=new Map();let duplicates=0,rejected=0;
+    for(const {cols,line,format} of records){
+      const dorsal=clean(cols[0]),name=clean(cols[1]),pid=pidOf(cols[1]);
+      const errors=[];
+      if(cols.length!==19) errors.push('se esperaban 19 campos, encontrados '+cols.length);
+      if((!dorsal && format!=='texto plano') || (dorsal && !/^\d{1,4}$/.test(dorsal))) errors.push('dorsal inválido');
+      if(!validName(name)) errors.push('nombre inválido o ausente');
+      const value=amount(cols[2]),salary=amount(cols[3]);
+      if(!Number.isSafeInteger(value)) errors.push('valor inválido o ausente');
+      if(!Number.isSafeInteger(salary)) errors.push('salario inválido o ausente');
+      const stats=Array.from({length:15},(_,i)=>integer(cols[i+4]));
+      stats.forEach((v,i)=>{const min=i===0?14:0,max=i===0?60:i===1?100:10;if(!Number.isInteger(v)||v<min||v>max)errors.push(LABELS[i]+' inválido o ausente');});
+      const id=pid||dorsal||nameKey(name);
+      const identity=pid?'pid:'+pid:'fallback:'+dorsal+':'+nameKey(name);
+      if(errors.length){rejected++;issues.push({line,name,dorsal,reason:errors.join('; ')});continue;}
+      const p={id,pid,dorsal,name,value,salary,age:stats[0],temp:stats[1],uid:identity};
+      KEYS.forEach((k,i)=>p[k]=stats[i+2]);
+      const prior=seen.get(identity)||players.find(old=>(!old.pid||!pid) && old.dorsal===dorsal && nameKey(old.name)===nameKey(name));
+      if(prior){
+        duplicates++;
+        const conflict=['name','dorsal','value','salary','age','temp',...KEYS].some(k=>prior[k]!==p[k]);
+        issues.push({line,name,dorsal,reason:conflict?'Identificador repetido con datos distintos':'Jugador duplicado'});
+        continue;
+      }
+      seen.set(identity,p);players.push(p);
+    }
+    const complete=records.length>0 && rejected===0 && duplicates===0;
+    report={strategy:[...formats].join(' + ')||'none',count:players.length,detected:records.length,rejected,duplicates,attributes:players.length*KEYS.length,issues,complete,warnings:issues.map(x=>'Fila '+x.line+' · '+(x.name||x.dorsal||'Jugador')+': '+x.reason)};
+    if(!records.length)report.warnings.push('No se encontraron filas de jugadores.');
+    return players;
   }
-
-  parseRoster = parse;
-
-  function preview() {
-    const input = document.querySelector('#roster-input');
-    const msg = document.querySelector('#import-message');
-    if (!input || !msg) return;
-    let timer;
-    const go = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        if (input.disabled || !input.value.trim()) return;
-        const parsed = parse(input.value);
-        if (parsed.length) {
-          msg.textContent = `${parsed.length} jugadores detectados automáticamente · formato ${report.strategy}.`;
-          msg.style.color = '#55e98a';
-        } else {
-          msg.textContent = 'Aún no detecto jugadores completos. Pega directamente desde ManagerZone; no necesitas ordenar el texto.';
-          msg.style.color = '';
-        }
-      }, 120);
-    };
-    input.addEventListener('paste', go);
-    input.addEventListener('input', go);
-  }
-
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', preview, { once: true });
-  else preview();
-
-  window.MZSmartParser = { parse, getReport: () => report };
-})();
+  return {parse,getReport:()=>report,KEYS};
+});

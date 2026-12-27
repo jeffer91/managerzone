@@ -76,10 +76,14 @@ MZEngine.compareFormations = function compareFormationsWithBench(formations, ros
 if (typeof parseRoster === 'function') {
   const baseParseRoster = parseRoster;
   parseRoster = function parseRosterPreservingProfiles(text){
-    const byId = new Map((players || []).filter(p=>p?.id).map(p=>[String(p.id),p]));
-    const byName = new Map((players || []).filter(p=>p?.name).map(p=>[String(p.name).trim().toLowerCase(),p]));
+    const roster=players || [];
+    const nameKey=value=>String(value||'').replace(/\[([^\]]+)\]\([^)]*\)/g,'$1').normalize('NFC').trim().toLowerCase();
     return baseParseRoster(text).map(player=>{
-      const old = byId.get(String(player.id || '')) || byName.get(String(player.name || '').trim().toLowerCase());
+      // Never transfer physical data to a different player merely wearing the same dorsal.
+      const candidates=roster.filter(old=>player.pid && old.pid
+        ? String(old.pid)===String(player.pid)
+        : nameKey(old.name)===nameKey(player.name) && String(old.dorsal||old.id||'')===String(player.dorsal||''));
+      const old=candidates.length===1?candidates[0]:null;
       if (!old) return player;
       for (const key of ['foot','pie','heightCm','height','weightKg','weight']) {
         if (old[key] !== undefined && old[key] !== null && old[key] !== '') player[key] = old[key];

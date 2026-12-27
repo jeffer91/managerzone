@@ -15,7 +15,6 @@
     return Number.isFinite(parsed) ? parsed : 0;
   }
 
-  numberFrom = parseNumeric;
 
   function validatePlayer(player) {
     const issues = [];

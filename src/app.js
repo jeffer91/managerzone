@@ -65,8 +65,6 @@ const clamp = (n,min,max) => MZEngine.clamp(n,min,max);
 const r1 = n => Math.round((Number(n)||0)*10)/10;
 const r2 = n => Math.round((Number(n)||0)*100)/100;
 const fmtUSD = n => new Intl.NumberFormat('es-EC',{style:'currency',currency:'USD',maximumFractionDigits:0}).format(Number(n)||0);
-const cleanMarkdown = s => String(s||'').replace(/\[\*\*(.*?)\*\*\]\([^)]*\)/g,'$1').replace(/\*\*/g,'').replace(/&nbsp;/g,' ').replace(/\u00a0/g,' ').trim();
-const numberFrom = s => Number(String(s||'').replace(/[^0-9.-]/g,''))||0;
 const escapeHtml = s => String(s??'').replace(/[&<>'\"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','\"':'&quot;'}[c]));
 
 function registerView(name, meta, renderer) {
@@ -87,22 +85,23 @@ function normalizePlayer(p){
   p.ratings=ratePlayer(p);
   return p;
 }
-function dedupePlayers(arr){
-  const seen=new Set();
-  return (arr||[]).filter(p=>{if(!p?.name)return false;const id=String(p.id||'').trim();const key=id?`id:${id}`:`name:${p.name.trim().toLowerCase()}`;if(seen.has(key))return false;seen.add(key);return true;});
+function parseRoster(text){
+  return window.MZSmartParser.parse(text).map(normalizePlayer);
 }
 
-function parseRoster(text){
-  const raw=String(text||'').trim();if(!raw)return [];
-  const lines=raw.split(/\r?\n/).map(x=>x.trim()).filter(Boolean),result=[];
-  for(const line of lines){
-    if(!line.includes('|'))continue;
-    const cols=line.split('|').map(cleanMarkdown).filter((v,i,arr)=>!(i===0&&v==='')&&!(i===arr.length-1&&v===''));
-    if(cols.length<19||!/^\d+$/.test(cols[0]))continue;
-    const p={id:cols[0],name:cols[1],value:numberFrom(cols[2]),salary:numberFrom(cols[3]),age:numberFrom(cols[4]),temp:numberFrom(cols[5]),ve:numberFrom(cols[6]),res:numberFrom(cols[7]),intel:numberFrom(cols[8]),pa:numberFrom(cols[9]),rem:numberFrom(cols[10]),ca:numberFrom(cols[11]),at:numberFrom(cols[12]),ctrl:numberFrom(cols[13]),en:numberFrom(cols[14]),pl:numberFrom(cols[15]),bp:numberFrom(cols[16]),exp:numberFrom(cols[17]),ef:numberFrom(cols[18])};
-    if(p.name)result.push(normalizePlayer(p));
+function showImportReport(report){
+  const panel=$('#import-report');
+  if(!panel||!report)return;
+  panel.hidden=false;
+  const summary=$('#import-summary');
+  summary.textContent=report.detected+' detectados · '+report.count+' válidos · '+report.rejected+' rechazados · '+report.duplicates+' duplicados · '+report.attributes+'/'+(report.detected*13)+' atributos';
+  const issues=$('#import-issues');
+  issues.replaceChildren();
+  for(const warning of report.warnings){
+    const item=document.createElement('li');item.textContent=warning;issues.append(item);
   }
-  return dedupePlayers(result);
+  $('#import-integrity').textContent=report.complete?'Plantilla validada (100 % de las filas detectadas).':'Lectura incompleta. Revisa las filas indicadas antes de analizar.';
+  panel.classList.toggle('invalid',!report.complete);
 }
 
 function savePlayers(){localStorage.setItem(STORAGE_KEY,JSON.stringify(players));}
@@ -304,8 +303,17 @@ async function analyzeRoster(parsed,{restoring=false}={}){
 
 function installEvents(){
   $$('.nav-item').forEach(b=>b.addEventListener('click',()=>switchView(b.dataset.view)));$$('[data-go]').forEach(b=>b.addEventListener('click',()=>switchView(b.dataset.go)));
-  $('#analyze-btn').addEventListener('click',async()=>{if(analysisRunning)return;const msg=$('#import-message');try{const parsed=parseRoster($('#roster-input').value);if(!parsed.length){msg.textContent='No pude detectar filas de jugadores. Revisa que hayas pegado la tabla completa.';msg.className='import-message error';return;}await analyzeRoster(parsed);}catch(error){msg.textContent='No se pudo leer la plantilla: '+error.message;msg.className='import-message error';}});
-  $('#clear-input-btn').addEventListener('click',()=>{$('#roster-input').value='';$('#import-message').textContent='';});$('#load-demo-btn').addEventListener('click',()=>{$('#roster-input').value=DEMO_DATA;});
+  $('#analyze-btn').addEventListener('click',async()=>{if(analysisRunning)return;const msg=$('#import-message');try{const parsed=parseRoster($('#roster-input').value);const report=window.MZSmartParser.getReport();showImportReport(report);if(!report.complete){msg.textContent='Importación incompleta. Corrige los errores antes de analizar.';msg.className='import-message error';return;}if(!parsed.length){msg.textContent='No pude detectar filas de jugadores. Revisa que hayas pegado la tabla completa.';msg.className='import-message error';return;}await analyzeRoster(parsed);}catch(error){msg.textContent='No se pudo leer la plantilla: '+error.message;msg.className='import-message error';}});
+  let previewTimer;
+  const refreshPreview=()=>{clearTimeout(previewTimer);previewTimer=setTimeout(()=>{
+    if(analysisRunning)return;
+    const raw=$('#roster-input').value;
+    if(!raw.trim()){const panel=$('#import-report');if(panel)panel.hidden=true;return;}
+    window.MZSmartParser.parse(raw);showImportReport(window.MZSmartParser.getReport());
+    $('#import-message').textContent='';
+  },120);};
+  $('#roster-input').addEventListener('input',refreshPreview);
+  $('#clear-input-btn').addEventListener('click',()=>{$('#roster-input').value='';$('#import-message').textContent='';refreshPreview();});$('#load-demo-btn').addEventListener('click',()=>{$('#roster-input').value=DEMO_DATA;refreshPreview();});
   $('#player-search').addEventListener('input',renderSquad);$('#role-filter').addEventListener('change',renderSquad);$('#reset-lineup-btn').addEventListener('click',()=>setFormation(selectedFormation,true));
   $('#modal-close').addEventListener('click',()=>$('#player-modal').classList.add('hidden'));$('#player-modal').addEventListener('click',e=>{if(e.target.id==='player-modal')$('#player-modal').classList.add('hidden');});
   $('#reset-btn').addEventListener('click',()=>{if(!confirm('¿Borrar la plantilla guardada y reiniciar la app?'))return;localStorage.removeItem(STORAGE_KEY);players=[];resetLineupStates();formationResults=[];selectedFormation='4-3-3';delete window.MZMarketTarget;RESET_HANDLERS.forEach(handler=>{try{handler();}catch(error){console.error(error);}});renderAll();document.dispatchEvent(new CustomEvent('mz:reset'));switchView('import');});

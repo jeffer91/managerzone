@@ -1,0 +1,62 @@
+'use strict';
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const vm=require('node:vm');
+const parser=require('../src/parser-patch');
+const engine=require('../src/engine');
+const original=fs.readFileSync(path.join(__dirname,'fixtures/roster-16.md'),'utf8');
+const rows=original.split('\n').filter(l=>/^\|\s*\d+\s*\|/.test(l)).map(l=>l.split('|').slice(1,-1).map(s=>s.trim()).slice(0,19));
+assert.equal(rows.length,16);
+const keys=['ve','res','intel','pa','rem','ca','at','ctrl','en','pl','bp','exp','ef'];
+// Verify every value against the original cells, independently of the parser.
+const expected=rows.map(c=>({dorsal:c[0],name:c[1].match(/^\[([^\]]+)\]/)[1],pid:c[1].match(/pid=(\d+)/)[1],value:Number(c[2].replace(/\D/g,'')),salary:Number(c[3].replace(/\D/g,'')),age:Number(c[4]),temp:Number(c[5]),...Object.fromEntries(keys.map((k,i)=>[k,Number(c[i+6])]))}));
+function verify(raw,label){
+  const actual=parser.parse(raw);
+  assert.equal(actual.length,16,label);assert.equal(parser.getReport().complete,true,label);
+  assert.equal(parser.getReport().attributes,208);
+  actual.forEach((p,i)=>{for(const [k,v] of Object.entries(expected[i]))assert.equal(p[k],v,label+' '+p.name+' '+k);assert.equal(p.id,p.pid);});
+  assert.equal(new Set(actual.map(p=>p.uid)).size,16);
+  return actual;
+}
+const roster=verify(original,'Markdown sin salto final');
+verify(original.replace(/\n/g,'\r\n')+'\r\n','CRLF');
+verify(rows.map(c=>c.join('\t')).join('\n'),'TSV');
+verify(rows.map(c=>[...c.slice(0,4),c.slice(4).join(' ')].join('\n')).join('\n'),'bloques');
+verify(rows.map(c=>c.join('\n')).join('\n'),'celdas verticales');
+verify(rows.map(c=>c.join(' ')).join('\n'),'filas planas');
+const player=roster.at(-1);
+assert.equal(player.name,'胡雄晨');assert.equal(player.pid,'232728041');assert.equal(player.at,10);assert.equal(player.pa,0);assert.equal(player.ef,4);
+assert.equal(JSON.parse(JSON.stringify(roster)).at(-1).name,player.name);
+const line=c=>'| '+c.join(' | ')+' |';
+const variant=(name,dorsal)=>{const c=rows[15].slice();c[0]=String(dorsal);c[1]=name;return c;};
+const languages=['胡雄晨','齐峰迪','山田太郎','김민준','Александр Иванов','محمد أحمد','Paúl Orue','Jose-Antonio Pedraza','Łukasz Żółć'];
+const international=languages.map((n,i)=>variant(n,i+1));
+assert.deepEqual(parser.parse(international.map(line).join('\n')).map(p=>p.name),languages);
+assert.equal(parser.getReport().complete,true);
+for(const bad of ['', '11','-1','NaN','2foo']){
+  const c=rows[15].slice();c[9]=bad;
+  assert.equal(parser.parse(rows.slice(0,15).map(line).concat(line(c)).join('\n')).length,15);
+  const r=parser.getReport();assert.equal(r.detected,16);assert.equal(r.rejected,1);assert.equal(r.complete,false);assert.match(r.issues[0].reason,/Pases cortos/);assert.equal(r.issues[0].name,'胡雄晨');
+}
+assert.equal(parser.parse(original+'\n'+line(rows[15])).length,16);
+assert.equal(parser.getReport().duplicates,1);assert.equal(parser.getReport().complete,false);
+assert.equal(parser.parse(original+'\n'+line(variant('胡雄晨',21))).length,16);
+assert.equal(parser.getReport().duplicates,1);
+const conflicting=rows[15].slice();conflicting[9]='1';
+parser.parse(original+'\n'+line(conflicting));assert.match(parser.getReport().issues[0].reason,/datos distintos/);
+const truncated=rows[15].slice(0,-1);
+parser.parse(rows.slice(0,15).map(line).concat(line(truncated)).join('\n'));assert.equal(parser.getReport().rejected,1);
+const plainMissing=rows[15].slice(0,-1).join('\n');
+parser.parse(plainMissing);assert.equal(parser.getReport().rejected,1);
+const app=fs.readFileSync(path.join(__dirname,'../src/app.js'),'utf8');
+const context={window:{MZSmartParser:parser},normalizePlayer:p=>({...p,ratings:engine.ratePlayer(p)}),raw:original};
+vm.createContext(context);
+vm.runInContext(app.slice(app.indexOf('function parseRoster('),app.indexOf('function showImportReport(')),context);
+const imported=vm.runInContext('parseRoster(raw)',context);
+assert.equal(imported.length,16);assert.equal(imported.at(-1).ratings.bestRole,'POR');
+const formations=vm.runInNewContext('('+app.match(/const FORMATIONS\s*=\s*({[\s\S]*?});\s*\n\s*let players/)[1]+')');
+const results=engine.compareFormations(formations,imported);
+assert.equal(results.length,6);
+for(const f of results){assert.equal(f.lineup.length,11);assert.equal(new Set(f.lineup.map(p=>p.uid)).size,11);assert(Number.isFinite(f.score));assert.equal(f.lineup[f.slots.findIndex(s=>s.role==='POR')].pid,player.pid);}
+console.log('✓ Plantilla real: 16 jugadores, 208 atributos, 6 formatos, Unicode, PID, ceros, errores, duplicados, persistencia JSON y 6 formaciones');
